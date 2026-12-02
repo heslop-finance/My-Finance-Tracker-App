@@ -77,19 +77,37 @@ const dateKey=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`
 const localDateFromTimestamp=ts=>{if(!ts)return null;const d=new Date(ts);return isNaN(d)?null:dateKey(d);};
 const todayStr=dateKey(today);
 const PAY_CYCLE_ANCHOR=new Date(2026,4,5); // Tue 5 May 2026 payday, local midnight
-function getPeriodStart(periodKey){
+// Period containing today (offset 0, end = today) or a previous full period (offset -1, -2, …).
+// Weekly and fortnightly align to the pay cycle (PAY_CYCLE_ANCHOR's weekday, Tuesday);
+// monthly and yearly are calendar periods. Returns local-midnight dates.
+function getPeriodRange(periodKey,offset=0){
 const now=new Date();
-const todayMidnight=new Date(now.getFullYear(),now.getMonth(),now.getDate());
-if(periodKey==='weekly'){const start=new Date(todayMidnight);start.setDate(start.getDate()-6);return start;}
-if(periodKey==='fortnightly'){const daysSinceAnchor=Math.round((todayMidnight-PAY_CYCLE_ANCHOR)/86400000);const daysSinceLastPay=((daysSinceAnchor%14)+14)%14;const start=new Date(todayMidnight);start.setDate(start.getDate()-daysSinceLastPay);return start;}
-if(periodKey==='monthly'){return new Date(now.getFullYear(),now.getMonth(),1);}
-if(periodKey==='yearly'){return new Date(now.getFullYear(),0,1);}
-return new Date(todayMidnight);
+const t=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+let start,fullEnd;
+if(periodKey==='weekly'||periodKey==='fortnightly'){
+const len=periodKey==='weekly'?7:14;
+const since=Math.round((t-PAY_CYCLE_ANCHOR)/86400000);
+const into=((since%len)+len)%len;
+start=new Date(t);start.setDate(start.getDate()-into+offset*len);
+fullEnd=new Date(start);fullEnd.setDate(fullEnd.getDate()+len-1);
+}else if(periodKey==='monthly'){start=new Date(t.getFullYear(),t.getMonth()+offset,1);fullEnd=new Date(t.getFullYear(),t.getMonth()+offset+1,0);}
+else if(periodKey==='yearly'){start=new Date(t.getFullYear()+offset,0,1);fullEnd=new Date(t.getFullYear()+offset,11,31);}
+else{start=new Date(t);fullEnd=new Date(t);}
+const end=offset===0&&fullEnd>t?t:fullEnd;
+return{start,end,fullEnd,length:Math.round((fullEnd-start)/86400000)+1};
 }
-function getTransactionsForPeriod(transactions,periodKey){
-const start=getPeriodStart(periodKey);
-const startStr=dateKey(start);
-return transactions.filter(t=>t.date>=startStr&&t.date<=todayStr);
+function getPeriodStart(periodKey){return getPeriodRange(periodKey,0).start;}
+function getTransactionsForPeriod(transactions,range){
+const startStr=dateKey(range.start),endStr=dateKey(range.end);
+return transactions.filter(t=>t.date>=startStr&&t.date<=endStr);
+}
+const isTrueExpTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
+const fmtRangeDay=d=>`${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`;
+// Paydays on the fortnightly cycle that fall in a given month.
+function cyclePaydaysInMonth(year,month){
+let n=0;const last=new Date(year,month+1,0).getDate();
+for(let day=1;day<=last;day++){const d=new Date(year,month,day);const k=Math.round((d-PAY_CYCLE_ANCHOR)/86400000);if(((k%14)+14)%14===0)n++;}
+return n;
 }
 const parseDt=s=>{const[y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d);};
 
@@ -502,11 +520,12 @@ const Btn=({children,onClick,bg="#1e293b",border="#334155",color=C.t2,style={}})
 const GradBtn=({children,onClick,style={}})=>(
 <button onClick={onClick} style={{background:"linear-gradient(135deg,#6ee7b7,#3b82f6)",border:"none",borderRadius:8,padding:"9px 20px",color:C.bg,fontWeight:700,fontSize:13,cursor:"pointer",width:"100%",...style}}>{children}</button>
 );
-const StatCard=({label,value,color,sub,bg=C.card,border=C.border,labelColor=C.t3})=>(
+const StatCard=({label,value,color,sub,subColor=C.t4,note,bg=C.card,border=C.border,labelColor=C.t3})=>(
 <div style={{background:bg,border:`1px solid ${border}`,borderRadius:16,padding:"18px 16px",minWidth:155,flexShrink:0}}>
 <div style={{fontSize:10,color:labelColor,marginBottom:8,textTransform:"uppercase",letterSpacing:".05em",lineHeight:1.4,whiteSpace:"nowrap"}}>{label}</div>
 <Mono color={color} size={14}>{value}</Mono>
-{sub&&<div style={{fontSize:10,color:C.t4,marginTop:4}}>{sub}</div>}
+{sub&&<div style={{fontSize:10,color:subColor,marginTop:4}}>{sub}</div>}
+{note&&note.text&&<div style={{fontSize:10,color:note.color||C.t4,marginTop:4,lineHeight:1.4,whiteSpace:"normal",maxWidth:170}}>{note.text}</div>}
 </div>
 );
 
@@ -1986,7 +2005,7 @@ return(
 }
 
 // ── NET WORTH ─────────────────────────────────────────────────
-function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,displayPeriod,actualsMode,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
+function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
 const[editMode,setEditMode]=useState(false);
 const[hoverSnap,setHoverSnap]=useState(null);
 const[showRetirement,setShowRetirement]=useState(false);
@@ -2028,13 +2047,12 @@ const bufferMonths=Number(freedomMapCfg.bufferMonths)||3;
 const fullBufferTarget=monthlyNoFrills*bufferMonths;
 const investedThisPeriod=useMemo(()=>{
 if(actualsMode&&syncedTransactions.length>0){
-const start=dateKey(getPeriodStart(displayPeriod));
-const txs=syncedTransactions.filter(t=>t.date>=start&&t.date<=todayStr);
+const txs=getTransactionsForPeriod(syncedTransactions,getPeriodRange(displayPeriod,actualsOffset));
 return txs.filter(t=>INVEST_CATS.has(t.ledgerlyCategory)).reduce((s,t)=>s+Math.abs(t.amount),0)+ksForPeriod(kiwisaverCfg,{actuals:true,txs}).total;
 }
 const days=PERIODS.find(p=>p.key===displayPeriod)?.days||30.44;
 return entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&INVEST_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,days),0)+ksForPeriod(kiwisaverCfg,{pDays:days}).total;
-},[actualsMode,syncedTransactions,displayPeriod,entries,kiwisaverCfg]);
+},[actualsMode,actualsOffset,syncedTransactions,displayPeriod,entries,kiwisaverCfg]);
 const[showKiwiSaver,setShowKiwiSaver]=useState(false);
 const ksPP=ksPerPay({...kiwisaverCfg,enabled:true});
 const setKs=(k,v)=>setKiwisaverCfg(c=>({...c,[k]:v}));
@@ -2088,7 +2106,7 @@ const freedomStages=[
 {key:'starter',label:'Starter',done:emergencyFundTotal>=starterBuffer&&starterBuffer>0,detail:`${fmt(emergencyFundTotal)} of ${fmt(starterBuffer)} starter buffer`},
 {key:'debt',label:'Debt',done:expensiveDebts.length===0,detail:expensiveDebts.length===0?`No debt above ${debtThreshold}%`:`${expensiveDebts.length} debt${expensiveDebts.length>1?'s':''} above ${debtThreshold}%: ${expensiveDebts.map(l=>l.label).join(', ')}`},
 {key:'buffer',label:'Buffer',done:fullBufferTarget>0&&emergencyFundTotal>=fullBufferTarget,detail:fullBufferTarget>0?`${fmt(emergencyFundTotal)} of ${fmt(fullBufferTarget)} (${bufferMonths} months)`:'Add recurring expense entries to set this target'},
-{key:'invest',label:'Invest',done:investedThisPeriod>0,detail:investedThisPeriod>0?`${fmt(investedThisPeriod)} invested this ${PWORD[displayPeriod]} · ${fmt(freedomFundTotal)} total`:`Nothing invested this ${PWORD[displayPeriod]}${freedomFundTotal>0?` · ${fmt(freedomFundTotal)} total`:''}`},
+{key:'invest',label:'Invest',done:investedThisPeriod>0,detail:investedThisPeriod>0?`${fmt(investedThisPeriod)} invested ${actualsMode&&actualsOffset!==0?'last':'this'} ${PWORD[displayPeriod]} · ${fmt(freedomFundTotal)} total`:`Nothing invested ${actualsMode&&actualsOffset!==0?'last':'this'} ${PWORD[displayPeriod]}${freedomFundTotal>0?` · ${fmt(freedomFundTotal)} total`:''}`},
 ...milestoneStages,
 ...freedomFreedomStage,
 ];
@@ -3020,6 +3038,7 @@ const[txLimit,setTxLimit]=useState(90);
 const[txEditingId,setTxEditingId]=useState(null);
 const[showRules,setShowRules]=useState(false);
 const[actualsMode,setActualsMode]=useState(false);
+const[actualsOffset,setActualsOffset]=useState(0); // 0 = this period so far, -1 = last full period
 const importFileRef=useRef(null);
 const chartsRef=useRef(null);
 const chartsAnchor=useRef(null);
@@ -3272,9 +3291,10 @@ const ksBudget=useMemo(()=>ksForPeriod(kiwisaverCfg,{pDays}),[kiwisaverCfg,pDays
 const grossedIncome=totalIncome+ksBudget.total;
 const savingsRate=useMemo(()=>totalIncome<=0?0:Math.min(100,(savingsTotal/totalIncome)*100),[savingsTotal,totalIncome]);
 const freedomRate=useMemo(()=>grossedIncome<=0?0:Math.min(100,((freedomTotal+ksBudget.total)/grossedIncome)*100),[freedomTotal,ksBudget,grossedIncome]);
-const periodTransactions=useMemo(()=>actualsMode?getTransactionsForPeriod(syncedTransactions,displayPeriod):[],[actualsMode,syncedTransactions,displayPeriod]);
+const periodRange=useMemo(()=>getPeriodRange(displayPeriod,actualsMode?actualsOffset:0),[displayPeriod,actualsMode,actualsOffset]);
+const periodTransactions=useMemo(()=>actualsMode?getTransactionsForPeriod(syncedTransactions,periodRange):[],[actualsMode,syncedTransactions,periodRange]);
 const actualIncome=useMemo(()=>periodTransactions.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
-const actualTrueExp=useMemo(()=>periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory)).reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
+const actualTrueExp=useMemo(()=>periodTransactions.filter(isTrueExpTx).reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
 const actualSavingsAmt=useMemo(()=>periodTransactions.filter(t=>(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))&&!INVEST_CATS.has(t.ledgerlyCategory)).reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
 const actualFreedomAmt=useMemo(()=>periodTransactions.filter(t=>INVEST_CATS.has(t.ledgerlyCategory)).reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
 const actualExpenses=actualTrueExp+actualSavingsAmt+actualFreedomAmt;
@@ -3285,6 +3305,39 @@ const actualFreedomRate=actualGrossedIncome>0?Math.min(100,((actualFreedomAmt+ks
 const actualByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')).forEach(t=>{const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const actualIncByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='income').forEach(t=>{const c=t.ledgerlyCategory||'Other Income';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const hasActualData=periodTransactions.length>0;
+// Pace: compare spend so far with the last 3 full periods at the same day of the period.
+const pace=useMemo(()=>{
+if(!actualsMode||actualsOffset!==0||!['weekly','fortnightly','monthly'].includes(displayPeriod))return null;
+const today0=parseDt(todayStr);
+const d=Math.round((today0-periodRange.start)/86400000)+1;
+const past=[];
+for(let k=1;k<=3;k++){
+const r=getPeriodRange(displayPeriod,-k);
+const txs=getTransactionsForPeriod(syncedTransactions,r);
+if(!txs.length)continue;
+const cut=new Date(r.start);cut.setDate(cut.getDate()+d-1);const cutKey=dateKey(cut);
+const exp=txs.filter(isTrueExpTx);
+const byNow=exp.filter(t=>t.date<=cutKey).reduce((s,t)=>s+Math.abs(t.amount),0);
+const rest=exp.filter(t=>t.date>cutKey).reduce((s,t)=>s+Math.abs(t.amount),0);
+past.push({byNow,rest});
+}
+if(!past.length)return null;
+const usual=past.reduce((s,p)=>s+p.byNow,0)/past.length;
+const restAvg=past.reduce((s,p)=>s+p.rest,0)/past.length;
+const spent=actualTrueExp;
+const color=spent<=usual*1.05?C.green:spent<=usual*1.2?C.amber:C.red;
+return{day:d,length:periodRange.length,spent,usual,restAvg,color,periods:past.length,projectedLeftOver:actualIncome-(spent+restAvg)};
+},[actualsMode,actualsOffset,displayPeriod,periodRange,syncedTransactions,actualTrueExp,actualIncome]);
+// Monthly view with fortnightly pay: flag months with three paydays.
+const threePayMonth=useMemo(()=>{
+if(displayPeriod!=='monthly')return false;
+const r=periodRange;
+const startKey=dateKey(r.start),endKey=dateKey(r.fullEnd);
+const salaryTxs=syncedTransactions.filter(t=>isSalaryTx(t)&&t.date>=startKey&&t.date<=endKey).length;
+if(salaryTxs>=3)return true;
+const fortnightlyPay=entries.some(e=>e.type==='income'&&e.category==='Salary'&&e.recur==='Fortnightly');
+return fortnightlyPay&&cyclePaydaysInMonth(r.start.getFullYear(),r.start.getMonth())>=3;
+},[displayPeriod,periodRange,syncedTransactions,entries]);
 const isEstimate=actualsMode&&!hasActualData;
 const displayIncomeFigure=actualsMode&&hasActualData?actualIncome:(scenarioMode?scenarioIncome:totalIncome);
 const displayExpensesFigure=actualsMode&&hasActualData?actualExpenses:(scenarioMode?scenarioExpenses:totalExpenses);
@@ -3292,7 +3345,7 @@ const displayBalance=actualsMode&&hasActualData?actualIncome-actualExpenses:(sce
 const displaySavingsRate=actualsMode&&hasActualData?actualSavingsRate:savingsRate;
 const displayFreedomRate=actualsMode&&hasActualData?actualFreedomRate:freedomRate;
 const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mortgagePortions,mortgageLoanCfg),[syncedTransactions,mortgagePortions,mortgageLoanCfg]);
-const actualHomeEquity=useMemo(()=>{const start=dateKey(getPeriodStart(displayPeriod));return repaymentSplits.filter(r=>r.date>=start&&r.date<=todayStr).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,displayPeriod]);
+const actualHomeEquity=useMemo(()=>{const start=dateKey(periodRange.start),end=dateKey(periodRange.end);return repaymentSplits.filter(r=>r.date>=start&&r.date<=end).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,periodRange]);
 const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
 const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg]);
@@ -3366,6 +3419,12 @@ return(
 <span style={{whiteSpace:'nowrap',flexShrink:0}}>🔍 Actuals Mode</span>
 <span style={{fontSize:11,color:C.t3}}>Show real bank transaction data</span>
 </button>}
+{AKAHU_ENABLED&&actualsMode&&<div style={{marginBottom:8}}>
+<div className="tt">{[{o:0,l:`This ${PWORD[displayPeriod]} so far`},{o:-1,l:`Last full ${PWORD[displayPeriod]}`}].map(x=>(
+<button key={x.o} onClick={()=>{captureChartsAnchor();setActualsOffset(x.o);}} className="tb" style={{background:actualsOffset===x.o?"rgba(6,182,212,.18)":"transparent",color:actualsOffset===x.o?C.cyan:C.t4,fontSize:12}}>{x.l}</button>
+))}</div>
+<div style={{fontSize:11,color:C.t4,marginTop:5,textAlign:"center"}}>{fmtRangeDay(periodRange.start)} – {fmtRangeDay(periodRange.end)}</div>
+</div>}
 <button onClick={()=>{setScenarioMode(v=>!v);setActualsMode(false);}} style={{width:"100%",background:scenarioMode?"rgba(167,139,250,.15)":C.card,border:`1px solid ${scenarioMode?C.purple:C.border}`,borderRadius:10,padding:"9px 16px",color:scenarioMode?C.purple:C.t3,fontSize:12,fontWeight:600,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
 <span style={{whiteSpace:'nowrap',flexShrink:0}}>🔮 Scenario Mode</span>
 {scenarioMode&&<span style={{fontSize:11,color:C.t3}}>What if my income/expenses changed?</span>}
@@ -3386,14 +3445,14 @@ return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",
 
 <div className="hscroll" style={{marginBottom:20}}>
 {[
-{label:`${periodLabel} Income${isEstimate?" (est.)":""}`,value:fmt(displayIncomeFigure),color:C.green,scenario:scenarioMode&&!!scenarioDelta.income,sub:displayKs.total>0?`+${fmt(displayKs.total)} KiwiSaver`:undefined},
-{label:`${periodLabel} Outgoings${isEstimate?" (est.)":""}`,value:fmt(displayExpensesFigure),color:C.red,scenario:scenarioMode&&!!scenarioDelta.expenses},
+{label:`${periodLabel} Income${isEstimate?" (est.)":""}`,value:fmt(displayIncomeFigure),color:C.green,scenario:scenarioMode&&!!scenarioDelta.income,sub:[displayKs.total>0?`+${fmt(displayKs.total)} KiwiSaver`:null,threePayMonth?"3-pay month":null].filter(Boolean).join(" · ")||undefined},
+{label:`${periodLabel} Outgoings${isEstimate?" (est.)":""}`,value:fmt(displayExpensesFigure),color:C.red,scenario:scenarioMode&&!!scenarioDelta.expenses,note:pace&&hasActualData?{text:`Day ${pace.day} of ${pace.length} · ${fmt(pace.spent)} spent · usually ${fmt(pace.usual)} by now`,color:pace.color}:null},
 {label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:displayBalance>=0?C.green:displayBalance>=-200?C.amber:C.red,scenario:scenarioMode,highlight:true},
 {label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low"},
 {label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:`${displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"}${kiwisaverCfg.enabled?" · incl. KiwiSaver":""}`},
 {label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:fmt(displayHomeEquity)},
 ].map(c=>(
-<StatCard key={c.label} label={c.label} value={c.value} color={c.color} sub={c.sub}
+<StatCard key={c.label} label={c.label} value={c.value} color={c.color} sub={c.sub} note={c.note}
 bg={c.scenario?"rgba(167,139,250,.2)":c.highlight?(displayBalance>=0?"rgba(110,231,183,.08)":displayBalance>=-200?"rgba(251,191,36,.08)":"rgba(251,113,133,.08)"):C.card}
 border={c.scenario?"rgba(167,139,250,.7)":c.highlight?(displayBalance>=0?"rgba(110,231,183,.2)":displayBalance>=-200?"rgba(251,191,36,.2)":"rgba(251,113,133,.2)"):C.border}
 labelColor={c.scenario?C.purple:C.t3}/>
@@ -3427,6 +3486,7 @@ labelColor={c.scenario?C.purple:C.t3}/>
 <span>Target: &lt;75%</span>
 </div>
 <div style={{fontSize:12,marginBottom:10,color:displayLeftOver<0?C.red:C.t2}}>Left over: <span style={{fontFamily:F.mono,fontWeight:600}}>{displayLeftOver<0?"−":""}{fmt(displayLeftOver)}</span> ({displayLeftOver<0?"−":""}{fmtN(Math.abs(displayLeftOverPct))}%)</div>
+{pace&&hasActualData&&<div style={{fontSize:11,marginTop:-6,marginBottom:10,color:pace.projectedLeftOver<0?C.red:C.t3}}>On track to finish with <span style={{fontFamily:F.mono,fontWeight:600}}>{pace.projectedLeftOver<0?"−":""}{fmt(pace.projectedLeftOver)}</span> <span style={{color:C.t5}}>(based on your last {pace.periods} {PWORD[displayPeriod]}{pace.periods===1?"":"s"})</span></div>}
 <div style={{display:"flex",gap:12,fontSize:11,flexWrap:"wrap"}}>
 <div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:displayStatusColor}}/><span style={{color:C.t3}}>Expenses ({fmt(displayRatioExpAmt)})</span></div>
 {displaySavingsRatio>0&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:"rgba(6,182,212,.6)"}}/><span style={{color:C.t3}}>Savings ({fmt(displayRatioSavAmt)})</span></div>}
@@ -3718,7 +3778,7 @@ return(
 </>}
 
 {view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions}/>}
-{view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} displayPeriod={displayPeriod} actualsMode={actualsMode} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
+{view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
 {view==="goals"&&<GoalsWidget entries={entries} displayPeriod={displayPeriod} goals={goals} setGoals={setGoals} akahuBalances={akahuBalances}/>}
 
 </div>
