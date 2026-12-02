@@ -253,7 +253,9 @@ function loanEndDate(loanCfg){const d=parseDt(loanCfg.startDate);d.setMonth(d.ge
 // interest accrues daily from accrueFrom, piecewise across rate changes and lump sums.
 // At a rate change: atRefix 'keepEndDate' recalculates the repayment to finish by endDate,
 // 'keepRepayment' keeps it and lets the term move. Stops at zero or after 50 years.
-function runMortgageSchedule({balance,annualRate,repayment,extra=0,freq,firstPayment,accrueFrom,endDate,atRefix="keepEndDate",rateChanges=[],lumpSums=[]}){
+// Offset: interest is charged on max(0, balance − offset). The offset balance stays constant unless
+// offsetMonthly is set (change per month from offsetFrom).
+function runMortgageSchedule({balance,annualRate,repayment,extra=0,freq,firstPayment,accrueFrom,endDate,atRefix="keepEndDate",rateChanges=[],lumpSums=[],offset=0,offsetMonthly=0,offsetFrom=null}){
 const f=payFreq(freq),out=[];
 let bal=Math.max(0,Number(balance)||0),rate=Number(annualRate)||0,pmt=Math.max(0,Number(repayment)||0);
 const ext=Math.max(0,Number(extra)||0);
@@ -266,15 +268,18 @@ const from=(accrueFrom||firstPayment).getTime();
 let ei=0;while(ei<events.length&&events[ei].t<from)ei++;
 const capEnd=new Date(firstPayment);capEnd.setFullYear(capEnd.getFullYear()+MORTGAGE_CAP_YEARS);
 let cursor=from;
+const offFromT=(offsetFrom||accrueFrom||firstPayment).getTime();
+const offAt=t=>Math.max(0,(Number(offset)||0)+(Number(offsetMonthly)||0)*Math.max(0,(t-offFromT)/(DAY_MS*30.4375)));
+const charged=t=>Math.max(0,bal-offAt(t));
 for(let k=0;;k++){
 const d=addPayPeriods(firstPayment,f,k);if(d>capEnd)break;
 const dt=d.getTime();let interest=0,lump=0,refixed=false;
 while(ei<events.length&&events[ei].t<=dt){
 const ev=events[ei++];
-interest+=bal*rate/100/365*Math.max(0,daysBetween(cursor,ev.t));cursor=Math.max(cursor,ev.t);
+interest+=charged(cursor)*rate/100/365*Math.max(0,daysBetween(cursor,ev.t));cursor=Math.max(cursor,ev.t);
 if(ev.type==="rate"){rate=ev.rate;refixed=true;}else{const a=Math.min(ev.amount,bal);bal-=a;lump+=a;}
 }
-interest+=bal*rate/100/365*Math.max(0,daysBetween(cursor,dt));cursor=dt;
+interest+=charged(cursor)*rate/100/365*Math.max(0,daysBetween(cursor,dt));cursor=dt;
 if(refixed&&atRefix!=="keepRepayment"){const n=countPayments(d,f,endDate);if(n>0)pmt=annuityPayment(bal,rate,f,n);}
 const due=bal+interest;
 const paid=Math.min(pmt+ext,due);
@@ -302,7 +307,14 @@ if(!(amount>0))return null;
 const last=reps.find(t=>Math.abs(Math.abs(t.amount)-amount)/amount<=0.1)||reps[0];
 return{amount,lastDate:last.date};
 }
-function portionTodayState(p,loanCfg,transactions=[]){
+// Offset balance for a portion: linked Akahu offset accounts plus any manual amount.
+function offsetBalanceOf(p,akahuBalances=[]){
+const linked=(p.offsetAccountIds||[]).reduce((s,id)=>{const a=akahuBalances.find(b=>b.id===id);return s+(a&&a.balance>0?a.balance:0);},0);
+const stored=(p.offsetAccountIds||[]).length&&!akahuBalances.length?Number(p.offsetLiveBalance)||0:linked;
+return Math.max(0,stored+(Number(p.offsetManual)||0));
+}
+function portionTodayState(p,loanCfg,transactions=[],akahuBalances=[]){
+const share=p.shareOfAccount!=null?Number(p.shareOfAccount)||1:1; // set when a portion was split from a linked account
 const freq=payFreq(loanCfg.paymentFrequency);const atRefix=loanCfg.atRefix==="keepRepayment"?"keepRepayment":"keepEndDate";
 const start=parseDt(loanCfg.startDate);const today=parseDt(todayStr);const endDate=loanEndDate(loanCfg);
 const principal=Number(p.principal)||0,rate0=Number(p.annualRate)||0;
@@ -313,7 +325,7 @@ const originalRepayment=annuityPayment(principal,rate0,freq,countPayments(firstF
 const pastSchedule=runMortgageSchedule({balance:principal,annualRate:rate0,repayment:originalRepayment,freq,firstPayment:firstFromStart,accrueFrom:start,endDate,atRefix,rateChanges,lumpSums});
 const toDate=pastSchedule.filter(e=>e.date<=today);
 const scheduledBalance=toDate.length?toDate[toDate.length-1].balance:principal;
-const balance=(p.akahuAccountId&&p.liveBalance!=null)?Number(p.liveBalance)||0:scheduledBalance;
+const balance=(p.akahuAccountId&&p.liveBalance!=null)?(Number(p.liveBalance)||0)*share:scheduledBalance;
 let currentRate=rate0;rateChanges.forEach(rc=>{if(rc.date<=today)currentRate=rc.rate;});
 const detected=detectRepayment(transactions,p.akahuAccountId);
 // Next payment date: last detected repayment + period, else loan start + n periods.
@@ -324,14 +336,16 @@ const remainingPayments=countPayments(nextPaymentDate,freq,endDate);
 const override=Number(p.repaymentOverride);
 let repayment,repaymentSource;
 if(p.repaymentOverride!=null&&String(p.repaymentOverride).trim()!==""&&override>0){repayment=override;repaymentSource="manual";}
-else if(detected){repayment=detected.amount;repaymentSource="detected";}
+else if(detected){repayment=detected.amount*share;repaymentSource="detected";}
 else{repayment=annuityPayment(balance,currentRate,freq,Math.max(1,remainingPayments));repaymentSource="calculated";}
 return{balance,currentRate,repayment,repaymentSource,scheduledPayment:repayment,freq,atRefix,endDate,nextPaymentDate,lastPaymentDate,remainingPayments,
-rateChanges,lumpSums,futureRateChanges:rateChanges.filter(rc=>rc.date>today),futureLumpSums:lumpSums.filter(l=>l.date>today),pastSchedule,scheduledBalance};
+rateChanges,lumpSums,futureRateChanges:rateChanges.filter(rc=>rc.date>today),futureLumpSums:lumpSums.filter(l=>l.date>today),pastSchedule,scheduledBalance,
+offsetBalance:offsetBalanceOf(p,akahuBalances),offsetMonthly:Number(p.offsetMonthlyChange)||0};
 }
-function buildForwardSchedule(state,extraPerPayment=0,lumpNow=0,rateChangesOverride=null){
+function buildForwardSchedule(state,extraPerPayment=0,lumpNow=0,rateChangesOverride=null,opts={}){
 return runMortgageSchedule({balance:Math.max(0,state.balance-(Number(lumpNow)||0)),annualRate:state.currentRate,repayment:state.repayment,extra:extraPerPayment,freq:state.freq,
-firstPayment:state.nextPaymentDate,accrueFrom:state.lastPaymentDate,endDate:state.endDate,atRefix:state.atRefix,rateChanges:rateChangesOverride||state.futureRateChanges,lumpSums:state.futureLumpSums});
+firstPayment:state.nextPaymentDate,accrueFrom:state.lastPaymentDate,endDate:state.endDate,atRefix:opts.atRefix||state.atRefix,rateChanges:rateChangesOverride||state.futureRateChanges,lumpSums:state.futureLumpSums,
+offset:opts.noOffset?0:state.offsetBalance,offsetMonthly:opts.noOffset?0:state.offsetMonthly,offsetFrom:parseDt(todayStr)});
 }
 // Stress test: +bump% from the next refix (next entered rate change, else fixedUntil, else next payment).
 function stressRateChanges(state,fixedUntil,bump=1){
@@ -426,14 +440,14 @@ const coastNumber=hi;
 return{targetAge,coastNumber,needAtTarget:req.need,pct:coastNumber>0?Math.min(100,p.accessible0/coastNumber*100):100,reached:p.accessible0>=coastNumber,gap:Math.max(0,coastNumber-p.accessible0)};
 }
 // Mortgage balance N years from today, from the mortgage engine, deflated to today's dollars.
-function mortgageBalanceFn(portions,loanCfg,transactions,inflationPct){
+function mortgageBalanceFn(portions,loanCfg,transactions,inflationPct,akahuBalances=[]){
 if(!portions||!portions.length)return()=>0;
-const scheds=portions.map(p=>{const st=portionTodayState(p,loanCfg,transactions);return{schedule:buildForwardSchedule(st),start:st.balance};});
+const scheds=portions.map(p=>{const st=portionTodayState(p,loanCfg,transactions,akahuBalances);return{schedule:buildForwardSchedule(st),start:st.balance};});
 const today=parseDt(todayStr);
 return years=>{const d=new Date(today);d.setFullYear(d.getFullYear()+years);return scheds.reduce((s,x)=>s+balanceAtDate(x.schedule,x.start,d),0)/Math.pow(1+inflationPct/100,years);};
 }
 const cfgNum=(v,dflt)=>{if(v==null||String(v).trim()==='')return dflt;const n=Number(v);return isFinite(n)?n:dflt;};
-function buildFreedomPlan({assets,entries,transactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}){
+function buildFreedomPlan({assets,entries,transactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances=[]}){
 const endingCategories=retirementCfg.endingCategories??DEFAULT_ENDING_CATS;
 const spending=lifelongSpending(transactions,entries,endingCategories);
 const custom=retirementCfg.useCustomTarget&&Number(retirementCfg.customTarget)>0?Number(retirementCfg.customTarget):0;
@@ -442,7 +456,7 @@ const r=realReturnOf({nominalPct,feePct,taxDragPct,inflationPct});
 const contrib=accessibleContribution(transactions,entries,retirementCfg.accessibleContributionOverride);
 const ksAnnual=ksPerPay(kiwisaverCfg).total*(KS_PAYS_PER_YEAR[kiwisaverCfg&&kiwisaverCfg.payFrequency]||26);
 const clearMortgage=(retirementCfg.mortgageAtFI??'clear')==='clear';
-const mortgageAt=clearMortgage?mortgageBalanceFn(mortgagePortions,mortgageLoanCfg,transactions,inflationPct):()=>0;
+const mortgageAt=clearMortgage?mortgageBalanceFn(mortgagePortions,mortgageLoanCfg,transactions,inflationPct,akahuBalances):()=>0;
 const age0=cfgNum(freedomMapCfg.currentAge,0);
 const p={age0,superAge:cfgNum(freedomMapCfg.superAge,65),spend:spending.annual,nzSuper:cfgNum(retirementCfg.nzSuperAnnual,0),other:cfgNum(retirementCfg.otherRetirementIncome,0),
 wr:Number(retirementCfg.withdrawalRate)||0.035,r,customTarget:custom,accessible0:accessibleTotalOf(assets),ks0:kiwisaverTotalOf(assets),mortgageAt};
@@ -1562,6 +1576,15 @@ return(
 {akahuBalances.map(a=><option key={a.id} value={a.id}>{a.name} — ${Math.abs(a.balance||0).toLocaleString('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2})}</option>)}
 </select>
 </div>}
+<div style={{marginBottom:14}}>
+<div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:6}}>Offset</div>
+{AKAHU_ENABLED&&akahuBalances.length>0&&<div style={{display:'flex',flexWrap:'wrap',gap:6,marginBottom:8}}>{akahuBalances.filter(a=>a.id!==portion.akahuAccountId&&(a.balance||0)>0).map(a=>{const on=(portion.offsetAccountIds||[]).includes(a.id);return <button key={a.id} onClick={()=>updatePortion(portion.id,p=>({...p,offsetAccountIds:on?(p.offsetAccountIds||[]).filter(x=>x!==a.id):[...(p.offsetAccountIds||[]),a.id]}))} className={`rb ${on?'on':''}`} style={{fontSize:11,padding:'4px 8px'}}>{a.name} {fmtS(a.balance||0)}</button>;})}</div>}
+<div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
+<div><label style={lbl}>Manual offset balance ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={portion.offsetManual??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,offsetManual:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Offset change per month ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={portion.offsetMonthlyChange??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,offsetMonthlyChange:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+</div>
+<div style={{fontSize:10,color:C.t4,marginTop:4}}>Interest is charged on the loan balance minus the offset. The offset stays the same in projections unless you enter a monthly change.</div>
+</div>
 <div style={{marginBottom:16}}>
 <Row mb={10}><div style={{fontSize:12,fontWeight:700,color:C.t2}}>Rate Changes</div><button onClick={()=>setShowRF(s=>!s)} className={`rb ${showRF?"oo":""}`}>+ Add</button></Row>
 {showRF&&(
@@ -1605,7 +1628,210 @@ return(
 );
 }
 
-function MortgageWidget({loanCfg,setLoanCfg,portions,setPortions,displayPeriod="monthly",akahuBalances=[],syncedTransactions=[]}){
+// ── REFIX PLANNER ──────────────────────────────────────────────
+const REFIX_TERMS=[{k:'floating',l:'Floating',m:0},{k:'m6',l:'6 months',m:6},{k:'y1',l:'1 year',m:12},{k:'m18',l:'18 months',m:18},{k:'y2',l:'2 years',m:24},{k:'y3',l:'3 years',m:36},{k:'y5',l:'5 years',m:60}];
+const DEFAULT_REFIX_OPTIONS=[{splits:[{term:'y1',value:'100',unit:'%'}]},{splits:[{term:'y2',value:'100',unit:'%'}]},{splits:[{term:'y1',value:'50',unit:'%'},{term:'y5',value:'50',unit:'%'}]}];
+const addMonthsD=(d,n)=>{const x=new Date(d);const day=x.getDate();x.setDate(1);x.setMonth(x.getMonth()+n);x.setDate(Math.min(day,new Date(x.getFullYear(),x.getMonth()+1,0).getDate()));return x;};
+function refixDateOf(p,state){const t=parseDt(todayStr);const fu=p.fixedUntil?parseDt(p.fixedUntil):null;return fu&&fu>t?fu:state.nextPaymentDate;}
+// One refix option: each split is its own loan from the refix date, repayment set to finish by the loan end.
+function evaluateRefixOption(option,{balanceAtRefix,refix,state,rates}){
+const freq=state.freq,ppy=PAY_FREQS[freq].ppy;
+let k=0;while(k<5000&&addPayPeriods(state.nextPaymentDate,freq,k)<=refix)k++;
+const first=addPayPeriods(state.nextPaymentDate,freq,k);
+const horizon=addMonthsD(refix,24);
+const splits=option.splits.map(sp=>{
+const term=REFIX_TERMS.find(t=>t.k===sp.term)||REFIX_TERMS[0];
+const amount=sp.unit==='%'?balanceAtRefix*(Number(sp.value)||0)/100:Number(sp.value)||0;
+const rateStr=rates[term.k];const rate=rateStr==null||String(rateStr).trim()===''?null:Number(rateStr);
+return{term,amount,rate};
+});
+const missing=splits.filter(s=>s.rate==null||!isFinite(s.rate)).map(s=>s.term.l);
+const total=splits.reduce((a,s)=>a+s.amount,0);
+if(missing.length)return{splits,total,missing};
+const n=countPayments(first,freq,state.endDate);
+let repayment=0,interest24=0,interest24Up=0;
+splits.forEach(sp=>{
+if(sp.amount<=0)return;
+const pmt=annuityPayment(sp.amount,sp.rate,freq,n);
+const base={balance:sp.amount,annualRate:sp.rate,repayment:pmt,freq,firstPayment:first,accrueFrom:refix,endDate:state.endDate,atRefix:'keepEndDate'};
+const sum24=sc=>sc.filter(e=>e.date<=horizon).reduce((a,e)=>a+e.interest,0);
+repayment+=pmt*ppy/26;
+interest24+=sum24(runMortgageSchedule(base));
+// rates 1% higher when this term ends (floating moves straight away)
+interest24Up+=sum24(runMortgageSchedule({...base,rateChanges:[{date:addMonthsD(refix,sp.term.m),rate:sp.rate+1}]}));
+});
+return{splits,total,missing,repayment,interest24,interest24Up};
+}
+function RefixPlanner({portion,state,schedule,rates,setRates,ratesEnteredAt,updatePortion,splitPortion}){
+const today=parseDt(todayStr);
+const daysToFix=portion.fixedUntil?daysBetween(today,parseDt(portion.fixedUntil)):null;
+const[open,setOpen]=useState(daysToFix!=null&&daysToFix>=0&&daysToFix<=90);
+const refix=refixDateOf(portion,state);
+const balanceAtRefix=balanceAtDate(schedule,state.balance,refix);
+const options=portion.refixPlan?.options||DEFAULT_REFIX_OPTIONS;
+const setOptions=fn=>updatePortion(portion.id,p=>({...p,refixPlan:{...(p.refixPlan||{}),options:fn(p.refixPlan?.options||DEFAULT_REFIX_OPTIONS)}}));
+const results=options.map(o=>evaluateRefixOption(o,{balanceAtRefix,refix,state,rates}));
+const valid=results.map((r,i)=>({r,i})).filter(x=>!x.r.missing.length&&x.r.interest24!=null);
+const best=valid.length?valid.reduce((a,b)=>b.r.interest24<a.r.interest24?b:a).i:null;
+const ratesAge=ratesEnteredAt?daysBetween(parseDt(ratesEnteredAt.slice(0,10)),today):null;
+const apply=i=>{
+const r=results[i];const parts=r.splits.filter(s=>s.amount>0);if(!parts.length)return;
+const date=dateKey(refix);
+if(parts.length===1){const sp=parts[0];updatePortion(portion.id,p=>({...p,rateChanges:[...(p.rateChanges||[]),{id:Date.now(),date,rate:String(sp.rate)}],fixedUntil:sp.term.m>0?dateKey(addMonthsD(refix,sp.term.m)):''}));return;}
+if(!window.confirm(`Split "${portion.label}" into ${parts.length} portions on ${date}?\n\n${parts.map(sp=>`${sp.term.l} at ${sp.rate}%: ${fmt(sp.amount)}`).join('\n')}\n\nEach new portion keeps this portion's history, scaled to its share.`))return;
+splitPortion(portion.id,parts.map(sp=>({fraction:sp.amount/r.total,label:sp.term.l,rate:sp.rate,date,fixedUntil:sp.term.m>0?dateKey(addMonthsD(refix,sp.term.m)):'',floating:sp.term.m===0})));
+};
+const cell={padding:'6px 4px',fontSize:12,textAlign:'right',fontFamily:F.mono};
+return(
+<div style={{marginTop:10,borderTop:`1px solid ${C.border}`,paddingTop:8}}>
+<div onClick={()=>setOpen(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
+<div style={{fontSize:12,fontWeight:700,color:daysToFix!=null&&daysToFix>=0&&daysToFix<=90?C.amber:C.t2}}>Refix planner <span style={{fontWeight:400,color:C.t4}}>· {portion.fixedUntil&&daysToFix>=0?`refix ${portion.fixedUntil} (${daysToFix} days)`:'floating or expired: refix now'} · {fmtS(balanceAtRefix)}</span></div>
+<span style={{color:C.t4,fontSize:13,transform:open?'rotate(180deg)':'none'}}>▾</span>
+</div>
+{open&&<div style={{marginTop:10}}>
+<div style={{fontSize:11,color:C.t3,marginBottom:6}}>Your bank's current rates (%) <span style={{color:ratesAge!=null&&ratesAge>14?C.amber:C.t5}}>{ratesAge==null?'· not entered yet':`· entered ${ratesAge} day${ratesAge===1?'':'s'} ago`}</span></div>
+<div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:6,marginBottom:12}}>
+{REFIX_TERMS.map(t=><div key={t.k}><label style={{fontSize:9,color:C.t4,display:'block',marginBottom:2}}>{t.l}</label><input className="fi" type="text" inputMode="decimal" value={rates[t.k]??''} onFocus={e=>e.target.select()} onChange={e=>setRates(t.k,e.target.value)} style={{padding:'5px 8px',fontSize:13}}/></div>)}
+</div>
+{options.map((o,oi)=>(
+<div key={oi} style={{background:C.card,border:`1px solid ${best===oi?C.green:C.border}`,borderRadius:10,padding:10,marginBottom:8}}>
+<Row mb={6}><div style={{fontSize:12,fontWeight:700,color:C.t2}}>Option {String.fromCharCode(65+oi)}</div>{options.length>1&&<button onClick={()=>setOptions(os=>os.filter((_,j)=>j!==oi))} style={{background:'none',border:'none',color:C.t5,cursor:'pointer'}}>×</button>}</Row>
+{o.splits.map((sp,si)=>(
+<div key={si} style={{display:'grid',gridTemplateColumns:'1.3fr 1fr .7fr auto',gap:6,marginBottom:6}}>
+<select className="fi" value={sp.term} onChange={e=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.map((y,k)=>k!==si?y:{...y,term:e.target.value})}))} style={{padding:'5px 8px',fontSize:13}}>{REFIX_TERMS.map(t=><option key={t.k} value={t.k}>{t.l}</option>)}</select>
+<input className="fi" type="text" inputMode="decimal" value={sp.value} onFocus={e=>e.target.select()} onChange={e=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.map((y,k)=>k!==si?y:{...y,value:e.target.value})}))} style={{padding:'5px 8px',fontSize:13}}/>
+<select className="fi" value={sp.unit} onChange={e=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.map((y,k)=>k!==si?y:{...y,unit:e.target.value})}))} style={{padding:'5px 6px',fontSize:13}}><option value="%">%</option><option value="$">$</option></select>
+<button onClick={()=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.filter((_,k)=>k!==si)}))} disabled={o.splits.length<=1} style={{background:'none',border:'none',color:C.t5,cursor:'pointer'}}>×</button>
+</div>))}
+{o.splits.length<3&&<button onClick={()=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:[...x.splits,{term:'y2',value:'0',unit:'%'}]}))} style={{background:'none',border:'none',color:C.t4,fontSize:11,cursor:'pointer',padding:0}}>+ split</button>}
+{Math.abs(results[oi].total-balanceAtRefix)>1&&<div style={{fontSize:10,color:C.amber,marginTop:4}}>Splits add to {fmtS(results[oi].total)} of {fmtS(balanceAtRefix)}</div>}
+</div>))}
+{options.length<3&&<button onClick={()=>setOptions(os=>[...os,{splits:[{term:'y1',value:'100',unit:'%'}]}])} className="rb" style={{fontSize:11,marginBottom:10}}>+ Option</button>}
+<div style={{overflowX:'auto'}}>
+<table style={{width:'100%',borderCollapse:'collapse'}}>
+<thead><tr><th style={{...cell,textAlign:'left',color:C.t4,fontFamily:F.sans,fontWeight:600}}/>{results.map((_,i)=><th key={i} style={{...cell,color:best===i?C.green:C.t3,fontFamily:F.sans}}>{String.fromCharCode(65+i)}{best===i?' ✓':''}</th>)}</tr></thead>
+<tbody>
+{[{l:'Per fortnight',f:r=>fmt(r.repayment)},{l:'Interest, 24 months',f:r=>fmtS(r.interest24),hl:true},{l:'…if rates +1% at term end',f:r=>fmtS(r.interest24Up)}].map(row=>(
+<tr key={row.l} style={{borderTop:`1px solid ${C.border}`}}><td style={{...cell,textAlign:'left',color:C.t3,fontFamily:F.sans}}>{row.l}</td>
+{results.map((r,i)=><td key={i} style={{...cell,color:row.hl&&best===i?C.green:C.t1,fontWeight:row.hl&&best===i?700:400}}>{r.missing.length?<span style={{fontSize:10,color:C.amber,fontFamily:F.sans}}>enter {r.missing[0]}</span>:row.f(r)}</td>)}</tr>))}
+<tr><td/>{results.map((r,i)=><td key={i} style={{...cell,textAlign:'right'}}><button disabled={!!r.missing.length} onClick={()=>apply(i)} className="rb" style={{fontSize:11,padding:'3px 8px'}}>Apply</button></td>)}</tr>
+</tbody></table>
+</div>
+<div style={{fontSize:10,color:C.t5,marginTop:6,lineHeight:1.5}}>Each split gets a repayment that finishes by your loan's end date. Interest is over the 24 months from the refix date. The lowest 24-month interest is highlighted; it isn't a recommendation.</div>
+</div>}
+</div>
+);
+}
+// ── PAY DOWN OR INVEST ─────────────────────────────────────────
+function PayDownOrInvest({portions,portionStates,plan}){
+const[open,setOpen]=useState(false);
+const thisYear=parseDt(todayStr).getFullYear();
+const defaultPid=useMemo(()=>{const s=[...portionStates].filter(x=>x.state.balance>0).sort((a,b)=>b.state.currentRate-a.state.currentRate)[0];return s?s.id:null;},[portionStates]);
+const[inp,setInp]=useState({extra:'100',horizon:'',pid:null});
+const pid=inp.pid??defaultPid;
+const horizonYear=cfgNum(inp.horizon,plan&&plan.freedomYear?plan.freedomYear:thisYear+10);
+const res=useMemo(()=>{
+const entry=portionStates.find(x=>x.id===pid);if(!entry||!plan)return null;
+const st=entry.state,ppy=PAY_FREQS[st.freq].ppy;
+const extraPP=cfgNum(inp.extra,100)*26/ppy;
+const infl=(plan.inflationPct||0)/100;
+const today=parseDt(todayStr);
+const H=new Date(today);H.setFullYear(H.getFullYear()+Math.max(0,horizonYear-thisYear));
+const years=(H-today)/DAY_MS/365.25;
+const defl=Math.pow(1+infl,years);
+const others=portionStates.filter(x=>x.id!==pid).reduce((s,x)=>s+balanceAtDate(buildForwardSchedule(x.state),x.state.balance,H),0);
+const simulate=(extra,investExtra,realReturn)=>{
+const sched=buildForwardSchedule(st,extra);
+const nominal=(1+realReturn)*(1+infl)-1;
+const last=sched[sched.length-1];const payoff=last&&last.balance<=0?last.date:null;const freed=last?last.repayment+extra:st.repayment+extra;
+let inv=0,prev=today;
+for(let k=0;k<20000;k++){const d=addPayPeriods(st.nextPaymentDate,st.freq,k);if(d>H)break;
+inv*=1+nominal*daysBetween(prev,d)/365;prev=d;
+const paidOff=payoff&&d>payoff;
+// the final payment only clears what's owed; the rest of that payment is invested
+const leftover=payoff&&d.getTime()===payoff.getTime()?Math.max(0,last.repayment+extra-last.payment):0;
+inv+=(investExtra?extraPP:0)+(paidOff?freed:0)+leftover;}
+inv*=1+nominal*Math.max(0,daysBetween(prev,H))/365;
+const mort=balanceAtDate(sched,st.balance,H)+others;
+return{inv:inv/defl,mort:mort/defl,net:(inv-mort)/defl,payoff};
+};
+const r=plan.r;
+const A=simulate(extraPP,false,r),B=simulate(0,true,r);
+// break-even: the real return at which both options end level
+let lo=-0.05,hi=0.2;for(let it=0;it<60;it++){const mid=(lo+hi)/2;const d=simulate(extraPP,false,mid).net-simulate(0,true,mid).net;if(d>0)lo=mid;else hi=mid;}
+const realMortgage=(1+st.currentRate/100)/(1+infl)-1;
+return{A,B,diff:A.net-B.net,breakEven:(lo+hi)/2,realMortgage,rate:st.currentRate,r,years,offset:st.offsetBalance};
+},[portionStates,pid,inp.extra,horizonYear,plan,thisYear]);
+const lbl={fontSize:10,color:C.t3,display:'block',marginBottom:4};
+return(
+<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px',marginTop:16}}>
+<div onClick={()=>setOpen(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
+<div style={{fontSize:12,fontWeight:700,color:C.t2}}>Pay down or invest?</div>
+<span style={{color:C.t4,fontSize:13,transform:open?'rotate(180deg)':'none'}}>▾</span>
+</div>
+{open&&<div style={{marginTop:10}}>
+<div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1.3fr',gap:8,marginBottom:10}}>
+<div><label style={lbl}>Extra per fortnight ($)</label><input className="fi" type="text" inputMode="decimal" value={inp.extra} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,extra:e.target.value}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Horizon (year)</label><input className="fi" type="text" inputMode="numeric" placeholder={String(horizonYear)} value={inp.horizon} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,horizon:e.target.value}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Portion</label><select className="fi" value={pid??''} onChange={e=>setInp(i=>({...i,pid:Number(e.target.value)}))} style={{padding:'6px 10px'}}>{portions.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></div>
+</div>
+{!plan&&<div style={{fontSize:11,color:C.t5}}>Set up your Freedom date on the Net Worth tab first.</div>}
+{res&&<>
+<div style={{fontSize:10,color:C.t4,marginBottom:6}}>At {horizonYear}{plan.freedomYear===horizonYear?' (your Freedom date)':''}, in today's dollars</div>
+<table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
+<thead><tr><th/><th style={{textAlign:'right',color:C.t3,fontWeight:600,padding:'4px'}}>Pay mortgage</th><th style={{textAlign:'right',color:C.t3,fontWeight:600,padding:'4px'}}>Invest</th></tr></thead>
+<tbody>{[{l:'Mortgage balance',a:-res.A.mort,b:-res.B.mort},{l:'Investments',a:res.A.inv,b:res.B.inv},{l:'Net position',a:res.A.net,b:res.B.net,bold:true}].map(r=>(
+<tr key={r.l} style={{borderTop:`1px solid ${C.border}`}}><td style={{padding:'5px 4px',color:C.t2,fontWeight:r.bold?700:400}}>{r.l}</td>
+{[r.a,r.b].map((v,i)=><td key={i} style={{padding:'5px 4px',textAlign:'right',fontFamily:F.mono,color:r.bold?C.t1:C.t2,fontWeight:r.bold?700:400}}>{v<0?'−':''}{fmtS(Math.abs(v))}</td>)}</tr>))}</tbody>
+</table>
+<div style={{fontSize:12,color:C.t1,marginTop:8}}>{Math.abs(res.diff)<1?'Both end level.':`${res.diff>0?'Paying the mortgage':'Investing'} ends ${fmtS(Math.abs(res.diff))} ahead.`}{res.A.payoff&&<span style={{color:C.t4}}> · Loan paid off {MON_SHORT[res.A.payoff.getMonth()]} {res.A.payoff.getFullYear()} with the extra.</span>}</div>
+<div style={{fontSize:11,color:C.t3,marginTop:6,lineHeight:1.5}}>Break-even return: <strong style={{color:C.t1}}>{(res.breakEven*100).toFixed(2)}%</strong> real ({res.rate}% mortgage rate is {(res.realMortgage*100).toFixed(2)}% after inflation).{res.offset>0&&Math.abs(res.breakEven-res.realMortgage)>0.0005&&<span style={{color:C.t4}}> Lower because your {fmtS(res.offset)} offset already makes the last {fmtS(res.offset)} of the loan interest-free.</span>}</div>
+<div style={{fontSize:11,color:C.t2,marginTop:4,lineHeight:1.5}}>Paying the mortgage is a guaranteed {(res.realMortgage*100).toFixed(2)}% return; investing is expected to return {(res.r*100).toFixed(2)}% with market risk.</div>
+<div style={{fontSize:10,color:C.t5,marginTop:6,lineHeight:1.5}}>Real returns, after inflation. Investing uses your Freedom date assumptions (after fees and tax). Once a loan is paid off, its repayment is invested in both options.</div>
+</>}
+</div>}
+</div>
+);
+}
+// ── ASSET ALLOCATION ───────────────────────────────────────────
+const GROWTH_PRESETS=[{l:'Conservative',v:20},{l:'Moderate',v:40},{l:'Balanced',v:60},{l:'Growth',v:80},{l:'Aggressive',v:95}];
+function AllocationCard({assets,updateAsset,retirementCfg,setRetirementCfg}){
+const[open,setOpen]=useState(false);
+const ff=assets.filter(a=>a.splitCategory==='freedom_fund'||a.isKiwiSaver);
+const target=cfgNum(retirementCfg.targetGrowthPct,80);
+const split=list=>{const w=list.filter(a=>a.growthPct!=null&&String(a.growthPct).trim()!==''&&(Number(a.value)||0)>0);const tot=w.reduce((s,a)=>s+(Number(a.value)||0),0);return{total:tot,growth:tot>0?w.reduce((s,a)=>s+(Number(a.value)||0)*Number(a.growthPct),0)/tot:null,missing:list.length-w.length};};
+const all=split(ff),acc=split(ff.filter(a=>!a.isKiwiSaver)),ks=split(ff.filter(a=>a.isKiwiSaver));
+const gap=all.growth!=null?all.growth-target:0;
+const bar=(lbl,sp)=>sp.growth==null?null:(
+<div key={lbl} style={{marginBottom:10}}>
+<div style={{display:'flex',justifyContent:'space-between',fontSize:11,color:C.t3,marginBottom:3}}><span>{lbl} <span style={{color:C.t5}}>{fmtS(sp.total)}</span></span><span><span style={{color:C.green}}>{fmtN(Math.round(sp.growth*10)/10)}% growth</span> · {fmtN(Math.round((100-sp.growth)*10)/10)}% defensive</span></div>
+<div style={{position:'relative',height:10,background:'rgba(6,182,212,.35)',borderRadius:5,overflow:'hidden'}}><div style={{height:'100%',width:`${sp.growth}%`,background:C.green}}/></div>
+<div style={{position:'relative',height:0}}><div style={{position:'absolute',left:`${target}%`,top:-12,width:2,height:14,background:C.amber}}/></div>
+</div>);
+return(
+<div className="card" style={{marginTop:-12}}>
+<div onClick={()=>setOpen(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
+<div><div style={{fontSize:13,fontWeight:700,color:C.t1}}>Asset allocation</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>{all.growth==null?'Set a growth % on your Freedom Fund assets':`${fmtN(Math.round(all.growth*10)/10)}% growth vs ${fmtN(target)}% target`}</div></div>
+<span style={{color:C.t4,fontSize:16,transform:open?'rotate(180deg)':'none',transition:'transform .2s'}}>▾</span>
+</div>
+{open&&<div style={{borderTop:`1px solid ${C.border}`,marginTop:14,paddingTop:14}}>
+{bar('All',all)}{bar('Accessible',acc)}{bar('KiwiSaver',ks)}
+{all.growth!=null&&Math.abs(gap)>5&&<div style={{fontSize:12,color:C.amber,marginBottom:10}}>{fmtN(Math.round(Math.abs(gap)*10)/10)} points {gap>0?'above':'below'} target: about {fmtS(Math.abs(gap)/100*all.total)} to move to {gap>0?'defensive':'growth'}</div>}
+{all.missing>0&&<div style={{fontSize:10,color:C.t5,marginBottom:10}}>{all.missing} asset{all.missing===1?'':'s'} without a growth % aren't counted.</div>}
+<div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12}}><label style={{fontSize:11,color:C.t3}}>Target growth %</label><input className="fi" type="text" inputMode="decimal" value={retirementCfg.targetGrowthPct??'80'} onFocus={e=>e.target.select()} onChange={e=>setRetirementCfg(c=>({...c,targetGrowthPct:e.target.value}))} style={{padding:'5px 8px',width:70}}/></div>
+{ff.map(a=>{const g=a.growthPct==null?'':String(a.growthPct);const preset=GROWTH_PRESETS.find(p=>String(p.v)===g);const sel=g===''?'':preset?String(preset.v):'custom';return(
+<div key={a.id} style={{display:'grid',gridTemplateColumns:'1.4fr 1.2fr .7fr',gap:6,alignItems:'center',marginBottom:6}}>
+<div style={{fontSize:12,color:C.t2,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{a.label}{a.isKiwiSaver&&<span style={{fontSize:9,color:C.cyan}}> KS</span>} <span style={{color:C.t5,fontSize:10}}>{fmtS(Number(a.value)||0)}</span></div>
+<select className="fi" value={sel} onChange={e=>{const v=e.target.value;updateAsset(a.id,'growthPct',v==='custom'?(g||'50'):v);}} style={{padding:'5px 8px',fontSize:12}}><option value="">— not set —</option>{GROWTH_PRESETS.map(p=><option key={p.v} value={String(p.v)}>{p.l} {p.v}</option>)}<option value="custom">Custom</option></select>
+<input className="fi" type="text" inputMode="decimal" value={g} placeholder="%" disabled={sel!=='custom'} onFocus={e=>e.target.select()} onChange={e=>updateAsset(a.id,'growthPct',e.target.value)} style={{padding:'5px 8px',fontSize:12,opacity:sel==='custom'?1:.5}}/>
+</div>);})}
+{!ff.length&&<div style={{fontSize:11,color:C.t5}}>Tag assets as Freedom Fund (or KiwiSaver) in edit mode.</div>}
+</div>}
+</div>
+);
+}
+
+function MortgageWidget({loanCfg,setLoanCfg,portions,setPortions,displayPeriod="monthly",akahuBalances=[],syncedTransactions=[],freedomPlan=null}){
 const[loanCfgD,setLoanCfgD]=useState(loanCfg);
 useEffect(()=>{setLoanCfgD(loanCfg);},[loanCfg]);
 const[showSetup,setShowSetup]=useState(false);
@@ -1617,7 +1843,27 @@ const[expandedPortionId,setExpandedPortionId]=useState(null);
 const[rateFormReq,setRateFormReq]=useState(null);
 function updatePortion(id,updater){setPortions(prev=>prev.map(p=>p.id===id?updater(p):p));}
 const freq=payFreq(loanCfg.paymentFrequency);const freqInfo=PAY_FREQS[freq];
-const portionStates=useMemo(()=>portions.map(p=>({id:p.id,state:portionTodayState(p,loanCfg,syncedTransactions)})),[portions,loanCfg,syncedTransactions]);
+const portionStates=useMemo(()=>portions.map(p=>({id:p.id,state:portionTodayState(p,loanCfg,syncedTransactions,akahuBalances)})),[portions,loanCfg,syncedTransactions,akahuBalances]);
+// Carded rates for the refix planner (shared across portions).
+const[carded,setCarded]=useState(()=>loadLS('ft_carddedRates',{rates:{},enteredAt:null}));
+useEffect(()=>{localStorage.setItem('ft_carddedRates',JSON.stringify(carded));},[carded]);
+const setCardedRate=(k,v)=>setCarded(c=>({rates:{...c.rates,[k]:v},enteredAt:new Date().toISOString()}));
+// Split a portion into several at a refix: each copy keeps the history scaled to its share.
+function splitPortion(id,parts){
+setPortions(prev=>prev.flatMap(p=>{
+if(p.id!==id)return[p];
+const base=Date.now();const offsetIdx=Math.max(0,parts.findIndex(x=>x.floating));
+const scale=(v,f)=>v==null||String(v).trim()===''?v:String(Math.round((Number(v)||0)*f*100)/100);
+return parts.map((pt,i)=>{const{refixPlan,...rest}=p;return{...rest,id:base+i,label:`${p.label} · ${pt.label}`,
+principal:scale(p.principal,pt.fraction),shareOfAccount:(p.shareOfAccount!=null?Number(p.shareOfAccount):1)*pt.fraction,
+repaymentOverride:scale(p.repaymentOverride,pt.fraction),
+lumpSums:(p.lumpSums||[]).map(l=>({...l,amount:scale(l.amount,pt.fraction)})),
+rateChanges:[...(p.rateChanges||[]),{id:base+100+i,date:pt.date,rate:String(pt.rate)}],fixedUntil:pt.fixedUntil,
+...(i===offsetIdx?{}:{offsetAccountIds:[],offsetManual:'',offsetMonthlyChange:'',offsetLiveBalance:undefined})};});
+}));
+}
+// What each portion's offset saves vs no offset.
+const offsetSavings=useMemo(()=>{const out={};portionStates.forEach(({id,state})=>{if(!(state.offsetBalance>0)&&!(state.offsetMonthly>0))return;const w=buildForwardSchedule(state),wo=buildForwardSchedule(state,0,0,null,{noOffset:true});const sum=sc=>sc.reduce((a,e)=>a+e.interest,0);const end=sc=>sc.length?sc[sc.length-1].date:null;const a=end(w),b=end(wo);out[id]={interest:sum(wo)-sum(w),months:a&&b?Math.round(((b.getFullYear()-a.getFullYear())*12+(b.getMonth()-a.getMonth()))):0};});return out;},[portionStates]);
 const portionSchedules=useMemo(()=>portionStates.map(({id,state})=>({id,schedule:buildForwardSchedule(state),startBalance:state.balance,repayment:state.repayment})),[portionStates]);
 const combinedBalanceToday=useMemo(()=>portionSchedules.reduce((s,ps)=>s+ps.startBalance,0),[portionSchedules]);
 const totalPrincipal=portions.reduce((s,p)=>s+(Number(p.principal)||0),0);
@@ -2029,6 +2275,7 @@ return(
 </div>
 )}
 {portions.length===0&&<div style={{fontSize:12,color:C.t5,fontStyle:"italic"}}>No portions yet — add one to start tracking your mortgage.</div>}
+{portions.length>0&&<PayDownOrInvest portions={portions} portionStates={portionStates} plan={freedomPlan&&freedomPlan.r!=null?freedomPlan:null}/>}
 {portions.map(p=>{
 const bal=portionSchedules.find(x=>x.id===p.id)?.startBalance??(Number(p.principal)||0);
 const pst=portionStates.find(x=>x.id===p.id)?.state;
@@ -2045,7 +2292,9 @@ return(
 <button onClick={()=>setPortions(prev=>prev.filter(x=>x.id!==p.id))} style={{background:'none',border:'none',color:C.t5,cursor:'pointer',fontSize:16}}>×</button>
 </div>
 </Row>
+{offsetSavings[p.id]&&<div style={{fontSize:11,color:C.green,marginTop:6}}>Offset ({fmtS(pst.offsetBalance)}) saves {fmtS(offsetSavings[p.id].interest)} interest and {offsetSavings[p.id].months} month{offsetSavings[p.id].months===1?'':'s'}</div>}
 {expanded&&<PortionDetail portion={p} loanCfg={loanCfg} updatePortion={updatePortion} akahuBalances={akahuBalances} state={pst} rateFormRequest={rateFormReq&&rateFormReq.id===p.id?rateFormReq:null}/>}
+{pst&&pst.balance>0&&<RefixPlanner portion={p} state={pst} schedule={portionSchedules.find(x=>x.id===p.id)?.schedule||[]} rates={carded.rates||{}} setRates={setCardedRate} ratesEnteredAt={carded.enteredAt} updatePortion={updatePortion} splitPortion={splitPortion}/>}
 </div>
 );
 })}
@@ -2143,7 +2392,7 @@ done:freedomFundTotal>=amt,
 detail:`${fmt(freedomFundTotal)} of ${fmt(amt)} invested`,
 };
 });
-const plan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg]);
+const plan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances]);
 const accessibleNow=plan.p.accessible0,kiwisaverNow=plan.p.ks0;
 const thisYearNum=parseDt(todayStr).getFullYear();
 const freedomFreedomStage=plan.ready?[{
@@ -2573,6 +2822,7 @@ return(
 })()}
 </div>
 <StressTestCard plan={plan} emergencyFund={emergencyFundTotal} portions={mortgagePortions} loanCfg={mortgageLoanCfg} transactions={syncedTransactions} entries={entries}/>
+<AllocationCard assets={assets} updateAsset={updateAsset} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg}/>
 <div className="card" style={{marginTop:-12}}>
 <div onClick={()=>setShowKiwiSaver(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
 <div>
@@ -3502,7 +3752,7 @@ setGoals(prev=>prev.map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.ite
 setUpcomingPayments(prev=>prev.map(p=>{if(!p.akahuAccountId)return p;const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(!bal||bal.balance==null)return p;return{...p,saved:Math.max(0,bal.balance)};}));
 setAssets(prev=>prev.map(a=>{if(!a.akahuAccountId)return a;const bal=(balData.items||[]).find(b=>b.id===a.akahuAccountId);if(!bal||bal.balance==null)return a;return{...a,value:Math.max(0,bal.balance)};}));
 setLiabilities(prev=>prev.map(l=>{if(!l.akahuAccountId)return l;const bal=(balData.items||[]).find(b=>b.id===l.akahuAccountId);if(!bal||bal.balance==null)return l;return{...l,value:Math.abs(bal.balance)};}));
-setMortgagePortions(prev=>prev.map(p=>{if(!p.akahuAccountId)return p;const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(!bal||bal.balance==null)return p;return{...p,liveBalance:Math.abs(bal.balance)};}));
+setMortgagePortions(prev=>prev.map(p=>{let next=p;if(p.akahuAccountId){const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(bal&&bal.balance!=null)next={...next,liveBalance:Math.abs(bal.balance)};}if((p.offsetAccountIds||[]).length)next={...next,offsetLiveBalance:offsetBalanceOf({offsetAccountIds:p.offsetAccountIds},balData.items||[])};return next;}));
 const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
 const incoming=(txData.items||[]).map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
 const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
@@ -3630,7 +3880,7 @@ const displaySavingsRate=actualsMode&&hasActualData?actualSavingsRate:savingsRat
 const displayFreedomRate=actualsMode&&hasActualData?actualFreedomRate:freedomRate;
 const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mortgagePortions,mortgageLoanCfg),[syncedTransactions,mortgagePortions,mortgageLoanCfg]);
 const actualHomeEquity=useMemo(()=>{const start=dateKey(periodRange.start),end=dateKey(periodRange.end);return repaymentSplits.filter(r=>r.date>=start&&r.date<=end).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,periodRange]);
-const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,displayPeriod,pDays]);
+const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions,akahuBalances);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,akahuBalances,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
 const reviewDate=(()=>{const t=parseDt(todayStr);return new Date(t.getFullYear(),t.getMonth()-1,1);})();
 const reviewKey=monthKeyOf(reviewDate);
@@ -3641,7 +3891,7 @@ const emergencyFundTotalApp=assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+
 const bufferTargetApp=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0)*(Number(freedomMapCfg.bufferMonths)||3);
 const backupAgeDays=lastBackupAt?Math.floor((Date.now()-new Date(lastBackupAt).getTime())/DAY_MS):null;
 const showBackupBanner=(backupAgeDays==null||backupAgeDays>30)&&!(backupSnoozeUntil&&Date.now()<new Date(backupSnoozeUntil).getTime());
-const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg]);
+const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances]);
 const homeEquityBase=actualsMode&&hasActualData?actualIncome:totalIncome;
 const displayHomeEquityRate=homeEquityBase>0?displayHomeEquity/homeEquityBase*100:0;
 const combinedExpCategories=useMemo(()=>{const all=new Set([...expByCategory.map(([c])=>c),...actualByCategory.map(([c])=>c)]);return[...all].map(c=>({cat:c,budgetAmt:expByCategory.find(([x])=>x===c)?.[1]||0,actualAmt:actualByCategory.find(([x])=>x===c)?.[1]||0})).sort((a,b)=>b.actualAmt-a.actualAmt||b.budgetAmt-a.budgetAmt);},[expByCategory,actualByCategory]);
@@ -4085,7 +4335,7 @@ return(
 </>}
 </>}
 
-{view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions}/>}
+{view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} freedomPlan={freedomPlan}/>}
 {view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
 {view==="goals"&&<GoalsWidget entries={entries} displayPeriod={displayPeriod} goals={goals} setGoals={setGoals} akahuBalances={akahuBalances}/>}
 
