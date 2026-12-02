@@ -351,6 +351,108 @@ const repaymentPerPeriod=(repayment,freq,periodKey)=>repayment*PAY_FREQS[payFreq
 function balanceAtDate(schedule,startBalance,date){let b=startBalance;for(const e of schedule){if(e.date>date)break;b=e.balance;}return b;}
 const monthEnd=(y,m)=>new Date(y,m+1,0);
 
+// ── FI ENGINE (all figures in today's dollars) ────────────────
+const DEFAULT_ENDING_CATS=["Mortgage","Debt Repayment"];
+const accessibleTotalOf=assets=>assets.filter(a=>a.splitCategory==='freedom_fund'&&!a.isKiwiSaver).reduce((s,a)=>s+(Number(a.value)||0),0);
+const kiwisaverTotalOf=assets=>assets.filter(a=>a.isKiwiSaver).reduce((s,a)=>s+(Number(a.value)||0),0);
+function weightedFeePct(assets){
+const ff=assets.filter(a=>a.splitCategory==='freedom_fund'&&a.feeOcf!=null&&a.feeOcf!==''&&(Number(a.value)||0)>0);
+const base=ff.reduce((s,a)=>s+(Number(a.value)||0),0);
+return base>0?ff.reduce((s,a)=>s+(Number(a.value)||0)*(Number(a.feeOcf)||0),0)/base:0;
+}
+const isSpendTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
+// Sum matching transactions over the last windowDays, annualised by the days actually covered
+// (data may start less than windowDays ago).
+function txWindowAnnual(transactions,filter,windowDays){
+if(!transactions.length)return null;
+const today=parseDt(todayStr);
+const earliest=transactions.reduce((m,t)=>t.date<m?t.date:m,transactions[0].date);
+const days=Math.max(1,Math.min(windowDays,daysBetween(parseDt(earliest),today)));
+const from=new Date(today);from.setDate(from.getDate()-windowDays);const fromKey=dateKey(from);
+const total=transactions.filter(t=>t.date>fromKey&&t.date<=todayStr&&filter(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
+return{annual:total*365/days,days,total};
+}
+function lifelongSpending(transactions,entries,endingCats){
+const ending=new Set(endingCats);
+if(transactions.length){
+const keep=txWindowAnnual(transactions,t=>isSpendTx(t)&&!ending.has(t.ledgerlyCategory),365);
+if(keep&&keep.total>0){const ex=txWindowAnnual(transactions,t=>isSpendTx(t)&&ending.has(t.ledgerlyCategory),365);return{annual:keep.annual,excluded:ex.annual,days:keep.days,source:'transactions'};}
+}
+const base=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category));
+return{annual:base.filter(e=>!ending.has(e.category)).reduce((s,e)=>s+periodAmt(e,365),0),excluded:base.filter(e=>ending.has(e.category)).reduce((s,e)=>s+periodAmt(e,365),0),days:null,source:'budget'};
+}
+function accessibleContribution(transactions,entries,override){
+if(override!=null&&String(override).trim()!==''&&isFinite(Number(override)))return{annual:Math.max(0,Number(override)),source:'override'};
+if(transactions.length){const w=txWindowAnnual(transactions,t=>INVEST_CATS.has(t.ledgerlyCategory),180);if(w&&w.total>0)return{annual:w.annual,days:w.days,source:'transactions'};}
+return{annual:entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&INVEST_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,365),0),source:'budget'};
+}
+const realReturnOf=({nominalPct,feePct,taxDragPct,inflationPct})=>(1+nominalPct/100-feePct/100-taxDragPct/100)/(1+inflationPct/100)-1;
+// Accessible money needed at age A, given KiwiSaver balance K at that age (no contributions after FI).
+function fiRequirement({age,K,spend,nzSuper,other,wr,r,superAge,mortgage=0,customTarget=0}){
+const post=wr>0?Math.max(0,spend-nzSuper-other)/wr:0;
+if(customTarget>0)return{need:customTarget+mortgage,bridge:0,post,K65:K,N:Math.max(0,superAge-age),custom:true};
+if(age>=superAge)return{need:Math.max(0,post-K)+mortgage,bridge:0,post,K65:K,N:0};
+const N=superAge-age,g=Math.pow(1+r,N);
+const bridge=Math.max(0,spend-other)*(Math.abs(r)<1e-9?N:(1-1/g)/r); // end-of-year withdrawals
+const K65=K*g;
+return{need:bridge+Math.max(0,post-K65)/g+mortgage,bridge,post,K65,N};
+}
+// Annual steps from today: Freedom date = first year accessible ≥ accessible needed. Cap at age 100.
+function freedomPath(p,cA,cK){
+let a=p.accessible0,k=p.ks0;const path=[];
+for(let i=0;p.age0+i<=100;i++){
+const age=p.age0+i;
+const req=fiRequirement({...p,age,K:k,mortgage:p.mortgageAt(i)});
+path.push({i,age,accessible:a,ks:k,need:req.need});
+if(a>=req.need){
+// Show a few more years after the crossing, growth only (contributions stop at the Freedom date).
+let a2=a,k2=k;for(let j=1;j<=5&&age+j<=100;j++){a2*=(1+p.r);k2*=(1+p.r);path.push({i:i+j,age:age+j,accessible:a2,ks:k2,need:fiRequirement({...p,age:age+j,K:k2,mortgage:p.mortgageAt(i+j)}).need,after:true});}
+return{reached:true,years:i,age,accessible:a,ks:k,req,path};
+}
+a=a*(1+p.r)+cA;k=k*(1+p.r)+cK;
+}
+return{reached:false,path};
+}
+// Coast FI: accessible balance today that, with no contributions at all, meets the requirement at targetAge.
+function coastFI(p,targetAge){
+if(!(targetAge>p.age0))return null;
+const T=targetAge-p.age0,g=Math.pow(1+p.r,T);
+const req=fiRequirement({...p,age:targetAge,K:p.ks0*g,mortgage:p.mortgageAt(T)});
+let lo=0,hi=Math.max(1,req.need);while(hi*g<req.need)hi*=2;
+for(let it=0;it<80;it++){const mid=(lo+hi)/2;if(mid*g>=req.need)hi=mid;else lo=mid;}
+const coastNumber=hi;
+return{targetAge,coastNumber,needAtTarget:req.need,pct:coastNumber>0?Math.min(100,p.accessible0/coastNumber*100):100,reached:p.accessible0>=coastNumber,gap:Math.max(0,coastNumber-p.accessible0)};
+}
+// Mortgage balance N years from today, from the mortgage engine, deflated to today's dollars.
+function mortgageBalanceFn(portions,loanCfg,transactions,inflationPct){
+if(!portions||!portions.length)return()=>0;
+const scheds=portions.map(p=>{const st=portionTodayState(p,loanCfg,transactions);return{schedule:buildForwardSchedule(st),start:st.balance};});
+const today=parseDt(todayStr);
+return years=>{const d=new Date(today);d.setFullYear(d.getFullYear()+years);return scheds.reduce((s,x)=>s+balanceAtDate(x.schedule,x.start,d),0)/Math.pow(1+inflationPct/100,years);};
+}
+const cfgNum=(v,dflt)=>{if(v==null||String(v).trim()==='')return dflt;const n=Number(v);return isFinite(n)?n:dflt;};
+function buildFreedomPlan({assets,entries,transactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}){
+const endingCategories=retirementCfg.endingCategories??DEFAULT_ENDING_CATS;
+const spending=lifelongSpending(transactions,entries,endingCategories);
+const custom=retirementCfg.useCustomTarget&&Number(retirementCfg.customTarget)>0?Number(retirementCfg.customTarget):0;
+const nominalPct=cfgNum(retirementCfg.nominalReturn,7),inflationPct=cfgNum(retirementCfg.inflationRate,2.5),taxDragPct=cfgNum(retirementCfg.taxDragPct,1.4),feePct=weightedFeePct(assets);
+const r=realReturnOf({nominalPct,feePct,taxDragPct,inflationPct});
+const contrib=accessibleContribution(transactions,entries,retirementCfg.accessibleContributionOverride);
+const ksAnnual=ksPerPay(kiwisaverCfg).total*(KS_PAYS_PER_YEAR[kiwisaverCfg&&kiwisaverCfg.payFrequency]||26);
+const clearMortgage=(retirementCfg.mortgageAtFI??'clear')==='clear';
+const mortgageAt=clearMortgage?mortgageBalanceFn(mortgagePortions,mortgageLoanCfg,transactions,inflationPct):()=>0;
+const age0=cfgNum(freedomMapCfg.currentAge,0);
+const p={age0,superAge:cfgNum(freedomMapCfg.superAge,65),spend:spending.annual,nzSuper:cfgNum(retirementCfg.nzSuperAnnual,0),other:cfgNum(retirementCfg.otherRetirementIncome,0),
+wr:Number(retirementCfg.withdrawalRate)||0.035,r,customTarget:custom,accessible0:accessibleTotalOf(assets),ks0:kiwisaverTotalOf(assets),mortgageAt};
+const base={p,spending,endingCategories,contrib,ksAnnual,nominalPct,inflationPct,taxDragPct,feePct,r,clearMortgage,ready:age0>0};
+if(!base.ready)return base;
+const result=freedomPath(p,contrib.annual,ksAnnual);
+const sens=freedomPath(p,contrib.annual+100*26,ksAnnual);
+const needNow=fiRequirement({...p,age:age0,K:p.ks0,mortgage:mortgageAt(0)}).need;
+const thisYear=parseDt(todayStr).getFullYear();
+return{...base,result,sens,needNow,freedomYear:result.reached?thisYear+result.years:null,coast:coastFI(p,cfgNum(freedomMapCfg.targetAge,0))};
+}
+
 // ── CSS ────────────────────────────────────────────────────────
 const CSS=`
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Display&family=JetBrains+Mono:wght@400;600;700&display=swap');
@@ -1884,12 +1986,11 @@ return(
 }
 
 // ── NET WORTH ─────────────────────────────────────────────────
-function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},displayPeriod,actualsMode,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
+function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,displayPeriod,actualsMode,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
 const[editMode,setEditMode]=useState(false);
 const[hoverSnap,setHoverSnap]=useState(null);
 const[showRetirement,setShowRetirement]=useState(false);
 const[showCompositionLegend,setShowCompositionLegend]=useState(false);
-const[showFILine,setShowFILine]=useState(false);
 const[showRealNW,setShowRealNW]=useState(false);
 const[showInflationHistory,setShowInflationHistory]=useState(false);
 const[showAssumptions,setShowAssumptions]=useState(false);
@@ -1898,16 +1999,13 @@ const[newMilestone,setNewMilestone]=useState({amount:'',label:''});
 const[showAllSnapshots,setShowAllSnapshots]=useState(false);
 const[showFreedomMapDetails,setShowFreedomMapDetails]=useState(false);
 const[showMilestonesSection,setShowMilestonesSection]=useState(false);
-const withdrawalRate=retirementCfg.withdrawalRate??0.04;
-const includeNzSuper=retirementCfg.includeNzSuper??false;
-const nzSuperAmount=retirementCfg.nzSuperAmount??'';
+const withdrawalRate=Number(retirementCfg.withdrawalRate)||0.035;
 const nominalReturn=retirementCfg.nominalReturn??'7.0';
 const inflationRate=retirementCfg.inflationRate??'2.5';
 const useCustomTarget=retirementCfg.useCustomTarget??false;
 const customTarget=retirementCfg.customTarget??'';
 const setWithdrawalRate=v=>setRetirementCfg(c=>({...c,withdrawalRate:v}));
-const setIncludeNzSuper=v=>setRetirementCfg(c=>({...c,includeNzSuper:typeof v==='function'?v(c.includeNzSuper??false):v}));
-const setNzSuperAmount=v=>setRetirementCfg(c=>({...c,nzSuperAmount:v}));
+const setRet=(k,v)=>setRetirementCfg(c=>({...c,[k]:v}));
 const setNominalReturn=v=>setRetirementCfg(c=>({...c,nominalReturn:v}));
 const setInflationRate=v=>setRetirementCfg(c=>({...c,inflationRate:v}));
 const setUseCustomTarget=v=>setRetirementCfg(c=>({...c,useCustomTarget:typeof v==='function'?v(c.useCustomTarget??false):v}));
@@ -1966,30 +2064,6 @@ buckets.debt+=Math.abs(equity);
 return buckets;
 },[assets,liabilities]);
 const splitTotal=Object.values(splitBuckets).reduce((s,v)=>s+v,0);
-const suggestedAnnualExpenses=useMemo(()=>{
-if(syncedTransactions.length>0){
-const oneYearAgo=new Date();oneYearAgo.setFullYear(oneYearAgo.getFullYear()-1);
-const oneYearAgoStr=dateKey(oneYearAgo);
-const total=syncedTransactions.filter(t=>
-t.ledgerlyType==='expense'&&
-!t.isSavingsDeposit&&
-!t.isSinkingFundPayout&&
-!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&
-!SAVINGS_CATS.has(t.ledgerlyCategory)&&
-t.date>oneYearAgoStr&&t.date<=todayStr
-).reduce((s,t)=>s+Math.abs(t.amount),0);
-if(total>0)return total;
-}
-const annualFromEntries=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,365),0);
-return annualFromEntries;
-},[syncedTransactions,entries]);
-const fiTarget=useMemo(()=>{
-if(useCustomTarget&&Number(customTarget)>0)return Number(customTarget);
-const superDeduction=includeNzSuper&&Number(nzSuperAmount)>0?Number(nzSuperAmount):0;
-const adjustedExpenses=Math.max(0,suggestedAnnualExpenses-superDeduction);
-if(adjustedExpenses>0)return Math.round(adjustedExpenses/withdrawalRate);
-return 0;
-},[useCustomTarget,customTarget,suggestedAnnualExpenses,withdrawalRate,includeNzSuper,nzSuperAmount]);
 const sortedMilestones=useMemo(()=>[...investmentMilestones].sort((a,b)=>(Number(a.amount)||0)-(Number(b.amount)||0)),[investmentMilestones]);
 const milestoneStages=sortedMilestones.map(m=>{
 const amt=Number(m.amount)||0;
@@ -2000,11 +2074,14 @@ done:freedomFundTotal>=amt,
 detail:`${fmt(freedomFundTotal)} of ${fmt(amt)} invested`,
 };
 });
-const freedomFreedomStage=fiTarget>0?[{
+const plan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg]);
+const accessibleNow=plan.p.accessible0,kiwisaverNow=plan.p.ks0;
+const thisYearNum=parseDt(todayStr).getFullYear();
+const freedomFreedomStage=plan.ready?[{
 key:'freedom',
 label:'Financial Freedom',
-done:freedomFundTotal>=fiTarget,
-detail:`${fmt(freedomFundTotal)} of ${fmt(fiTarget)} FI target`,
+done:plan.freedomYear!=null&&plan.freedomYear<=thisYearNum,
+detail:`${fmt(accessibleNow)} of ${fmt(plan.needNow)} accessible needed`,
 }]:[];
 const freedomStages=[
 {key:'gap',label:'Gap',done:monthlyGap>0,detail:monthlyGap>0?`+${fmt(monthlyGap)}/mo spare`:`${fmt(Math.abs(monthlyGap))}/mo short — spending exceeds income`},
@@ -2016,24 +2093,6 @@ const freedomStages=[
 ...freedomFreedomStage,
 ];
 const currentStageIdx=freedomStages.findIndex(s=>!s.done);
-const fiPct=fiTarget>0?Math.min(100,(freedomFundTotal/fiTarget)*100):0;
-const fiGap=Math.max(0,fiTarget-freedomFundTotal);
-const realAnnualReturn=Math.max(0,(parseFloat(nominalReturn)||0)-(parseFloat(inflationRate)||0))/100;
-const coast=useMemo(()=>{
-const cur=Number(freedomMapCfg.currentAge)||0;
-const tgt=Number(freedomMapCfg.targetAge)||0;
-if(!cur||!tgt||tgt<=cur||fiTarget<=0||realAnnualReturn<=0)return null;
-const years=tgt-cur;
-const coastNumber=fiTarget/Math.pow(1+realAnnualReturn,years);
-const pct=coastNumber>0?Math.min(100,(freedomFundTotal/coastNumber)*100):0;
-const reached=freedomFundTotal>=coastNumber;
-let coastAge=null;
-if(freedomFundTotal>0){
-const yrs=Math.log(fiTarget/freedomFundTotal)/Math.log(1+realAnnualReturn);
-if(isFinite(yrs)&&yrs>0)coastAge=cur+yrs;
-}
-return{years,coastNumber,pct,reached,coastAge,gap:Math.max(0,coastNumber-freedomFundTotal)};
-},[freedomMapCfg,fiTarget,freedomFundTotal,realAnnualReturn]);
 const feeStats=useMemo(()=>{
 const ff=assets.filter(a=>a.splitCategory==='freedom_fund');
 const withFee=ff.filter(a=>a.feeOcf!=null&&a.feeOcf!==''&&(Number(a.value)||0)>0);
@@ -2048,32 +2107,6 @@ const grossAt=f=>base*Math.pow(1+Math.max(0,nom-(f/100)),YEARS);
 const drag=Math.max(0,grossAt(BENCH)-grossAt(weighted));
 return{hasData:true,weighted,annualCost,base,drag,untagged,ffCount:ff.length,years:YEARS,bench:BENCH};
 },[assets,nominalReturn]);
-const realMonthlyReturn=useMemo(()=>{
-const real=Math.max(0,(parseFloat(nominalReturn)||0)-(parseFloat(inflationRate)||0))/100;
-return Math.pow(1+real,1/12)-1;
-},[nominalReturn,inflationRate]);
-const trajectory=useMemo(()=>{
-if(snapshots.length<12)return null;
-const sorted=[...snapshots].sort((a,b)=>a.date.localeCompare(b.date));
-const recent=sorted.slice(-12);
-const monthlyGrowths=[];
-for(let i=1;i<recent.length;i++)monthlyGrowths.push(recent[i].netWorth-recent[i-1].netWorth);
-const avgMonthlyGrowth=monthlyGrowths.reduce((s,v)=>s+v,0)/monthlyGrowths.length;
-if(avgMonthlyGrowth<=0)return null;
-let monthsToFI;
-if(realMonthlyReturn>0&&freedomFundTotal>0){
-let balance=freedomFundTotal,months=0;
-const maxMonths=12*100;
-while(balance<fiTarget&&months<maxMonths){balance=balance*(1+realMonthlyReturn)+avgMonthlyGrowth;months++;}
-monthsToFI=months<maxMonths?months:null;
-}else{
-monthsToFI=fiGap/avgMonthlyGrowth;
-}
-if(!monthsToFI)return null;
-const yearsToFI=monthsToFI/12;
-const targetYear=new Date().getFullYear()+Math.ceil(yearsToFI);
-return{avgMonthlyGrowth,yearsToFI,targetYear,realReturnPct:((Math.pow(1+realMonthlyReturn,12)-1)*100)};
-},[snapshots,fiGap,fiTarget,freedomFundTotal,realMonthlyReturn]);
 const updateAsset=(id,field,val)=>setAssets(as=>as.map(a=>a.id===id?{...a,[field]:val}:a));
 const updateLiab=(id,field,val)=>setLiabilities(ls=>ls.map(l=>l.id===id?{...l,[field]:val}:l));
 const displaySnaps=useMemo(()=>{
@@ -2097,7 +2130,7 @@ const chartSnaps=displaySnaps;
 const W=360,H=120,PAD=28,RPAD=10;
 const allVals=chartSnaps.map(s=>s.netWorth);
 const minV=Math.min(...allVals,0);
-const maxV=Math.max(...allVals,showFILine&&fiTarget>0?fiTarget:0,1);
+const maxV=Math.max(...allVals,1);
 const range=maxV-minV||1;
 const xS=i=>PAD+i*(W-PAD-RPAD)/(Math.max(chartSnaps.length-1,1));
 const yS=v=>H-PAD-((v-minV)/range)*(H-PAD*2);
@@ -2188,6 +2221,10 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 <div style={{width:14,height:14,borderRadius:3,border:`1px solid ${a.isEmergencyFund?C.green:C.t5}`,background:a.isEmergencyFund?'rgba(110,231,183,.15)':'none',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:10,color:C.green}}>{a.isEmergencyFund?'✓':''}</div>
 <span style={{fontSize:10,color:C.t4}}>This is my emergency fund</span>
 </div>
+<div onClick={()=>updateAsset(a.id,'isKiwiSaver',!a.isKiwiSaver)} style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer',marginTop:2,padding:'2px 0'}}>
+<div style={{width:14,height:14,borderRadius:3,border:`1px solid ${a.isKiwiSaver?C.cyan:C.t5}`,background:a.isKiwiSaver?'rgba(6,182,212,.15)':'none',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:10,color:C.cyan}}>{a.isKiwiSaver?'✓':''}</div>
+<span style={{fontSize:10,color:C.t4}}>KiwiSaver (locked until {Number(freedomMapCfg.superAge)||65})</span>
+</div>
 </div>
 ))}
 <button onClick={()=>setAssets(as=>[...as,{id:Date.now(),label:"New Asset",value:0}])} style={{marginTop:10,background:"none",border:`1px solid ${C.border}`,borderRadius:6,padding:"5px 10px",color:C.t3,fontSize:11,cursor:"pointer",width:"100%"}}>+ Add Asset</button>
@@ -2254,7 +2291,7 @@ return(
 <div><div style={{fontSize:13,fontWeight:700,marginBottom:2}}>Net Worth History</div><div style={{fontSize:11,color:C.t4}}>Auto-saved monthly</div></div>
 <div style={{display:"flex",alignItems:"center",gap:8}}>
 {snapshots.length>0&&<span style={{fontSize:11,color:C.t3}}>{snapshots.length} snapshot{snapshots.length!==1?"s":""}</span>}
-{snapshots.length>0&&<button onClick={()=>{const snap={id:Date.now(),date:todayStr,netWorth,totalAssets,totalLiabs,auto:false};setSnapshots(prev=>[...prev.filter(s=>s.date!==todayStr),snap].sort((a,b)=>a.date.localeCompare(b.date)));}} style={{background:"none",border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 8px",color:C.t4,fontSize:10,cursor:"pointer"}}>↻ Update</button>}
+{snapshots.length>0&&<button onClick={()=>{const snap={id:Date.now(),date:todayStr,netWorth,totalAssets,totalLiabs,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalLiabs,auto:false};setSnapshots(prev=>[...prev.filter(s=>s.date!==todayStr),snap].sort((a,b)=>a.date.localeCompare(b.date)));}} style={{background:"none",border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 8px",color:C.t4,fontSize:10,cursor:"pointer"}}>↻ Update</button>}
 </div>
 </Row>
 {snapshots.length===0&&<div style={{textAlign:"center",padding:"32px 0",color:C.t5}}><div style={{fontSize:28,marginBottom:8}}>📈</div><div style={{fontSize:13,color:C.t4,marginBottom:4}}>First snapshot coming soon</div><div style={{fontSize:11,color:C.t5}}>Recorded automatically each month</div></div>}
@@ -2266,11 +2303,6 @@ return(
 {minV<0&&<line x1={PAD} y1={yS(0)} x2={W-RPAD} y2={yS(0)} stroke={C.t5} strokeWidth={1} strokeDasharray="3 2"/>}
 <path d={`${chartSnaps.map((s,i)=>`${i===0?"M":"L"}${xS(i)},${yS(s.netWorth)}`).join(" ")} L${xS(chartSnaps.length-1)},${H-PAD} L${xS(0)},${H-PAD} Z`} fill="url(#nwg)"/>
 <polyline points={linePts} fill="none" stroke={nwColor} strokeWidth={2}/>
-{showFILine&&fiTarget>0&&(()=>{const fiY=yS(fiTarget);return(<>
-<line x1={PAD} y1={fiY} x2={W-RPAD} y2={fiY} stroke={C.amber} strokeWidth={1} strokeDasharray="4 3" opacity={.7}/>
-<rect x={PAD+2} y={fiY-8} width={44} height={16} rx={3} fill={C.card}/>
-<text x={PAD+5} y={fiY} fill={C.amber} fontSize={7} fontWeight="700" textAnchor="start" dominantBaseline="middle" opacity={.9}>FI target</text>
-</>);})()}
 {chartSnaps.map((s,i)=>(
 <text key={i} x={xS(i)} y={H-2} fill={C.t5} fontSize={7} textAnchor={i===0?"start":i===chartSnaps.length-1?"end":"middle"}>{s.date.slice(0,7)}</text>
 ))}
@@ -2285,9 +2317,7 @@ return <g><rect x={tx} y={ty} width={100} height={40} rx={6} fill={C.card} strok
 </svg>
 </div>
 <div style={{display:'flex',alignItems:'center',gap:8,marginTop:8,marginBottom:4,flexWrap:'wrap'}}>
-{fiTarget>0&&<button onClick={()=>setShowFILine(v=>!v)} className={`rb ${showFILine?'on':''}`} style={{fontSize:10}}>FI target</button>}
 <button onClick={()=>setShowRealNW(v=>!v)} className={`rb ${showRealNW?'on':''}`} style={{fontSize:10}}>Today's $</button>
-{showFILine&&fiTarget>0&&<div style={{display:'flex',alignItems:'center',gap:4,fontSize:10,color:C.amber}}><span style={{width:16,height:2,background:C.amber,display:'inline-block',borderRadius:1,opacity:.7}}/>FI: {fmtS(fiTarget)}</div>}
 {showRealNW&&<span style={{fontSize:10,color:C.cyan}}>Adjusted for {inflationRate}% inflation</span>}
 </div>
 <div style={{marginTop:8}}>
@@ -2339,162 +2369,137 @@ return <g><rect x={tx} y={ty} width={100} height={40} rx={6} fill={C.card} strok
 </div>
 </>}
 </div>
-{fiTarget>0&&(
 <div className="card" style={{marginTop:-12}}>
 <div onClick={()=>setShowRetirement(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
 <div>
-<div style={{fontSize:13,fontWeight:700,color:C.t1}}>Retirement Planning</div>
-<div style={{fontSize:11,color:C.t4,marginTop:2}}>Financial independence tracker</div>
+<div style={{fontSize:13,fontWeight:700,color:C.t1}}>{!plan.ready?'Freedom date':plan.result.reached?`Freedom date: ${plan.freedomYear} · age ${fmtN(plan.result.age)}`:'Freedom date: not reached at current rate'}</div>
+<div style={{fontSize:11,color:C.t4,marginTop:2}}>{plan.ready?`When accessible investments can fund life without work · today's dollars`:'Enter your age in the assumptions to see your Freedom date'}</div>
 </div>
 <span style={{color:C.t4,fontSize:16,display:'inline-block',transform:showRetirement?'rotate(180deg)':'rotate(0deg)',transition:'transform .2s'}}>▾</span>
 </div>
-{showRetirement&&<>
-<div style={{borderTop:`1px solid ${C.border}`,marginTop:14,paddingTop:14}}>
-<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px',marginBottom:14}}>
-<div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:8}}>
-<div>
-<div style={{fontSize:10,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:4}}>FI Target <span style={{color:C.t5,textTransform:'none',letterSpacing:'normal'}}>({fmtN(withdrawalRate*100)}% rule)</span></div>
-<Mono color={C.amber} size={22}>{fmtS(fiTarget)}</Mono>
-{!useCustomTarget&&suggestedAnnualExpenses>0&&(()=>{
-const superDeduction=includeNzSuper&&Number(nzSuperAmount)>0?Number(nzSuperAmount):0;
-const adjustedExpenses=Math.max(0,suggestedAnnualExpenses-superDeduction);
-const basis=syncedTransactions.length>0?'actual':'estimated';
+{showRetirement&&(()=>{
+const fiLbl={fontSize:10,color:C.t3,display:'block',marginBottom:4};
+const fiIn={padding:'6px 10px',fontSize:13};
+const res=plan.result;const sp=plan.spending;const P=plan.p;
+const atFreedom=res&&res.reached?res.req:null;
+const ksAt65=atFreedom?atFreedom.K65:(plan.ready?fiRequirement({...P,age:P.age0,K:P.ks0}).K65:0);
+const post65=P.wr>0?Math.max(0,P.spend-P.nzSuper-P.other)/P.wr:0;
+const bridgeYears=res&&res.reached?Math.max(0,P.superAge-res.age):null;
+const sooner=res&&res.reached&&plan.sens.reached?res.years-plan.sens.years:null;
+const rows=[
+{k:'Lifelong spending',v:`${fmtS(P.spend)}/yr`,note:[sp.source==='transactions'?`Based on ${sp.days} days of data`:'From your budget entries',sp.excluded>0?`Excludes ${fmtS(sp.excluded)}/yr that ends before FI (${plan.endingCategories.join(', ')})`:null].filter(Boolean).join(' · ')},
+...(P.customTarget>0?[{k:'Custom target',v:fmtS(P.customTarget),note:'Overrides the calculated requirement'}]:[]),
+{k:atFreedom?'Accessible needed at Freedom date':'Accessible needed today',v:fmtS(atFreedom?atFreedom.need:(plan.needNow||0)),note:[atFreedom?`You'd have ${fmtS(res.accessible)} then`:null,plan.clearMortgage&&mortgagePortions.length?`Includes clearing the mortgage left then (${fmtS(P.mortgageAt(atFreedom?res.years:0))})`:null].filter(Boolean).join(' · ')||null},
+{k:'Accessible now',v:fmtS(accessibleNow),note:`+${fmtS(plan.contrib.annual)}/yr ${plan.contrib.source==='override'?'(your override)':plan.contrib.source==='transactions'?`(Investments, last ${plan.contrib.days} days)`:'(budget entries)'}`},
+{k:'KiwiSaver at 65',v:`${fmtS(ksAt65)} vs ${fmtS(post65)}`,note:plan.ksAnnual>0?`Now ${fmtS(kiwisaverNow)} +${fmtS(plan.ksAnnual)}/yr until the Freedom date · ${fmtS(post65)} is the pot needed after ${P.superAge}`:`Now ${fmtS(kiwisaverNow)} · no contributions set — add your KiwiSaver details below`,warn:plan.ksAnnual<=0},
+...(bridgeYears!=null?[{k:'Bridge years',v:`${fmtN(bridgeYears)} yrs`,note:bridgeYears>0?`Accessible money alone covers age ${fmtN(res.age)} to ${P.superAge}`:'Freedom date is after NZ Super age'}]:[]),
+{k:'Real return used',v:`${(plan.r*100).toFixed(2)}%`,note:`(1 + ${fmtN(plan.nominalPct)}% − ${plan.feePct.toFixed(2)}% fees − ${fmtN(plan.taxDragPct)}% tax) ÷ (1 + ${fmtN(plan.inflationPct)}%) − 1`},
+];
+// projection chart
+const path=res?res.path:[];
+const CW=360,CH=150,CL=44,CR=8,CT=14,CB=22;
+const cMax=Math.max(1,...path.map(d=>Math.max(d.accessible+d.ks,d.need)));
+const cx=i=>CL+(path.length>1?i/(path.length-1):0)*(CW-CL-CR);
+const cy=v=>CT+(1-Math.min(v,cMax)/cMax)*(CH-CT-CB);
+const line=f=>path.map((d,i)=>`${i?'L':'M'}${cx(i).toFixed(1)},${cy(f(d)).toFixed(1)}`).join(' ');
+const area=(f,g)=>`${line(f)} ${path.map((d,i)=>`L${cx(path.length-1-i).toFixed(1)},${cy(g(path[path.length-1-i])).toFixed(1)}`).join(' ')} Z`;
+const crossI=res&&res.reached?path.findIndex(d=>d.i===res.years):-1;
 return(
-<div style={{fontSize:10,color:C.t4,marginTop:3}}>
-{superDeduction>0
-?`Based on ${fmtS(suggestedAnnualExpenses)}/yr ${basis} expenses − ${fmtS(superDeduction)} NZ Super = ${fmtS(adjustedExpenses)} ÷ ${fmtN(withdrawalRate*100)}%`
-:`Based on ${fmtS(suggestedAnnualExpenses)}/yr ${basis} expenses ÷ ${fmtN(withdrawalRate*100)}%`
-}
+<div style={{borderTop:`1px solid ${C.border}`,marginTop:14,paddingTop:14}}>
+{plan.ready&&<>
+<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'4px 14px',marginBottom:14}}>
+{rows.map(r=>(
+<div key={r.k} style={{padding:'9px 0',borderBottom:`1px solid ${C.border}`}}>
+<div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',gap:8}}><span style={{fontSize:12,color:C.t2}}>{r.k}</span><Mono color={C.t1} size={13}>{r.v}</Mono></div>
+{r.note&&<div style={{fontSize:10,color:r.warn?C.amber:C.t4,marginTop:3,lineHeight:1.45}}>{r.note}</div>}
+</div>
+))}
+<div style={{padding:'9px 0',fontSize:11,color:sooner>0?C.green:C.t3}}>{sooner!=null?(sooner>0?`+$100/fortnight → ${sooner} year${sooner===1?'':'s'} sooner`:'+$100/fortnight → no change to the year'):plan.sens.reached?`+$100/fortnight → reached at age ${fmtN(plan.sens.age)}`:'+$100/fortnight → still not reached by 100'}</div>
+</div>
+{path.length>1&&<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'10px 8px 6px',marginBottom:14}}>
+<svg width="100%" viewBox={`0 0 ${CW} ${CH}`} style={{display:'block'}}>
+{[0,.5,1].map(f=><text key={f} x={CL-4} y={cy(cMax*f)+3} fill={C.t5} fontSize={8} textAnchor="end">{fmtS(cMax*f)}</text>)}
+<text x={CW-CR} y={9} fill={C.t5} fontSize={8} textAnchor="end">Today's dollars</text>
+<path d={area(d=>d.accessible+d.ks,d=>d.accessible)} fill={C.cyan} opacity={.25}/>
+<path d={area(d=>d.accessible,()=>0)} fill={C.green} opacity={.22}/>
+<path d={line(d=>d.accessible)} fill="none" stroke={C.green} strokeWidth={1.75}/>
+<path d={line(d=>d.need)} fill="none" stroke={C.amber} strokeWidth={1.5} strokeDasharray="4 3"/>
+{crossI>=0&&<g><line x1={cx(crossI)} y1={CT} x2={cx(crossI)} y2={CH-CB} stroke={C.green} strokeDasharray="2 3" opacity={.7}/><circle cx={cx(crossI)} cy={cy(path[crossI].accessible)} r={3.5} fill={C.green} stroke={C.bg} strokeWidth={1.5}/><text x={cx(crossI)+(cx(crossI)>CW*.7?-4:4)} y={CT+8} fill={C.green} fontSize={9} fontWeight={700} textAnchor={cx(crossI)>CW*.7?'end':'start'}>{plan.freedomYear} · age {fmtN(res.age)}</text></g>}
+<text x={cx(0)} y={CH-6} fill={C.t5} fontSize={8} textAnchor="start">{thisYearNum}</text>
+<text x={cx(path.length-1)} y={CH-6} fill={C.t5} fontSize={8} textAnchor="end">{thisYearNum+path[path.length-1].i}</text>
+</svg>
+<div style={{display:'flex',gap:12,flexWrap:'wrap',fontSize:10,color:C.t3,padding:'4px 6px 0'}}>
+<span style={{display:'flex',alignItems:'center',gap:4}}><span style={{width:10,height:10,background:C.green,opacity:.5,borderRadius:2}}/>Accessible</span>
+<span style={{display:'flex',alignItems:'center',gap:4}}><span style={{width:10,height:10,background:C.cyan,opacity:.4,borderRadius:2}}/>KiwiSaver</span>
+<span style={{display:'flex',alignItems:'center',gap:4}}><span style={{width:14,height:0,borderTop:`2px dashed ${C.amber}`}}/>Accessible needed</span>
+</div>
+</div>}
+</>}
+<div style={{marginBottom:14}}>
+<div onClick={()=>setShowAssumptions(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer',padding:'8px 12px',background:C.bg,border:`1px solid ${C.border}`,borderRadius:showAssumptions||!plan.ready?'10px 10px 0 0':'10px'}}>
+<div style={{display:'flex',alignItems:'center',gap:8}}><span style={{fontSize:11,color:C.t3,fontWeight:600}}>Assumptions</span><span style={{fontSize:10,color:C.t5}}>Real {(plan.r*100).toFixed(2)}% · withdraw {fmtN(withdrawalRate*100)}%</span></div>
+<span style={{color:C.t4,fontSize:13,display:'inline-block',transform:showAssumptions||!plan.ready?'rotate(180deg)':'rotate(0deg)',transition:'transform .2s'}}>▾</span>
+</div>
+{(showAssumptions||!plan.ready)&&(
+<div style={{background:C.bg,border:`1px solid ${C.border}`,borderTop:'none',borderRadius:'0 0 10px 10px',padding:'12px 14px'}}>
+<div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10,marginBottom:10}}>
+<div><label style={fiLbl}>Current age</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 32" value={freedomMapCfg.currentAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,currentAge:e.target.value}))} style={fiIn}/></div>
+<div><label style={fiLbl}>NZ Super age</label><input className="fi" type="text" inputMode="decimal" placeholder="65" value={freedomMapCfg.superAge??'65'} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,superAge:e.target.value}))} style={fiIn}/></div>
+<div><label style={fiLbl}>Coast FI age</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 60" value={freedomMapCfg.targetAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,targetAge:e.target.value}))} style={fiIn}/></div>
+</div>
+<div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:4}}>
+<div><label style={fiLbl}>NZ Super ($/yr, after tax)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 26000" value={retirementCfg.nzSuperAnnual??''} onFocus={e=>e.target.select()} onChange={e=>setRet('nzSuperAnnual',e.target.value)} style={fiIn}/></div>
+<div><label style={fiLbl}>Other retirement income ($/yr)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={retirementCfg.otherRetirementIncome??''} onFocus={e=>e.target.select()} onChange={e=>setRet('otherRetirementIncome',e.target.value)} style={fiIn}/></div>
+</div>
+<div style={{fontSize:10,color:C.t5,marginBottom:10}}>In today's dollars. Other income is anything that continues, e.g. board or rent.</div>
+<label style={fiLbl}>Withdrawal rate</label>
+<div style={{display:'flex',gap:6,flexWrap:'wrap'}}>{[0.03,0.035,0.04,0.045].map(r=><button key={r} onClick={()=>setWithdrawalRate(r)} className={`rb ${Math.abs(withdrawalRate-r)<1e-9?'on':''}`}>{fmtN(r*100)}%</button>)}</div>
+<div style={{fontSize:10,color:C.t5,margin:'4px 0 10px'}}>3.5% suits retirements of 40+ years; 4% is based on 30.</div>
+<div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:4}}>
+<div><label style={fiLbl}>Nominal return (%)</label><input className="fi" type="text" inputMode="decimal" value={nominalReturn} onFocus={e=>e.target.select()} onChange={e=>setNominalReturn(e.target.value)} style={fiIn}/></div>
+<div><label style={fiLbl}>Inflation (%)</label><input className="fi" type="text" inputMode="decimal" value={inflationRate} onFocus={e=>e.target.select()} onChange={e=>setInflationRate(e.target.value)} style={fiIn}/></div>
+<div><label style={fiLbl}>Tax drag (%)</label><input className="fi" type="text" inputMode="decimal" placeholder="1.4" value={retirementCfg.taxDragPct??'1.4'} onFocus={e=>e.target.select()} onChange={e=>setRet('taxDragPct',e.target.value)} style={fiIn}/></div>
+<div><label style={fiLbl}>Fees (weighted OCF)</label><div style={{background:C.card,border:`1px solid ${C.t5}`,borderRadius:10,padding:'6px 10px'}}><Mono color={C.t2} size={13}>{plan.feePct.toFixed(2)}%</Mono></div></div>
+</div>
+<div style={{fontSize:10,color:C.t5,marginBottom:10,lineHeight:1.5}}>Tax drag: PIE/FIF tax, roughly your PIR × 5% on foreign shares. Fees come from the fund fees on your Freedom Fund assets (0 if none entered).</div>
+<div style={{marginBottom:10}}><label style={fiLbl}>Accessible contributions ($/yr, optional)</label><input className="fi" type="text" inputMode="decimal" placeholder={`${Math.round(plan.contrib.source==='override'?accessibleContribution(syncedTransactions,entries,'').annual:plan.contrib.annual)} (detected)`} value={retirementCfg.accessibleContributionOverride??''} onFocus={e=>e.target.select()} onChange={e=>setRet('accessibleContributionOverride',e.target.value)} style={fiIn}/></div>
+<div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}}>
+<div><div style={{fontSize:11,color:C.t3}}>Clear the mortgage at FI</div><div style={{fontSize:10,color:C.t5}}>Adds the balance left at the Freedom date to what you need</div></div>
+<button onClick={()=>setRet('mortgageAtFI',plan.clearMortgage?'ignore':'clear')} className={`rb ${plan.clearMortgage?'on':''}`}>{plan.clearMortgage?'On':'Off'}</button>
+</div>
+<label style={fiLbl}>Costs that end before FI (excluded from lifelong spending)</label>
+<div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:10}}>{EXPENSE_CATS.filter(c=>!SAVINGS_CATS.has(c)).map(c=>{const on=plan.endingCategories.includes(c);return <button key={c} onClick={()=>setRet('endingCategories',on?plan.endingCategories.filter(x=>x!==c):[...plan.endingCategories,c])} className={`rb ${on?'on':''}`} style={{fontSize:10,padding:'4px 8px'}}>{c}</button>;})}</div>
+<div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
+<div style={{fontSize:11,color:C.t3}}>Custom accessible target</div>
+<button onClick={()=>{setUseCustomTarget(v=>!v);if(useCustomTarget)setCustomTarget('');}} className={`rb ${useCustomTarget?'on':''}`}>{useCustomTarget?'On':'Off'}</button>
+</div>
+{useCustomTarget&&<div style={{marginTop:8}}><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 1500000" value={customTarget} onFocus={e=>e.target.select()} onChange={e=>setCustomTarget(e.target.value)} style={fiIn}/></div>}
+</div>
+)}
+</div>
+{plan.ready&&<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px'}}>
+<div style={{fontSize:10,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:8}}>Coast FI</div>
+{!plan.coast?(
+<div style={{fontSize:11,color:C.t5,fontStyle:'italic'}}>Enter a Coast FI age above your current age in the assumptions.</div>
+):(<>
+<div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:6}}>
+<div style={{fontSize:11,color:C.t3}}>Coast number for age {fmtN(plan.coast.targetAge)}</div>
+<Mono color={plan.coast.reached?C.green:C.amber} size={16}>{fmtS(plan.coast.coastNumber)}</Mono>
+</div>
+<div style={{height:8,background:C.border,borderRadius:4,overflow:'hidden',marginBottom:8}}>
+<div style={{height:'100%',width:`${plan.coast.pct}%`,background:plan.coast.reached?C.green:`linear-gradient(90deg,${C.green},${C.amber})`,borderRadius:4,transition:'width .6s ease'}}/>
+</div>
+<div style={{fontSize:11,color:plan.coast.reached?C.green:C.t4,fontWeight:plan.coast.reached?700:400,lineHeight:1.5}}>
+{plan.coast.reached
+?`Reached. With no more contributions at all (KiwiSaver included), your accessible money should meet the ${fmtS(plan.coast.needAtTarget)} needed at age ${fmtN(plan.coast.targetAge)}.`
+:`${fmtN(plan.coast.pct)}% there — ${fmtS(plan.coast.gap)} more accessible today and compounding alone would get you to age ${fmtN(plan.coast.targetAge)} with nothing more invested.`}
+</div>
+</>)}
+</div>}
 </div>
 );
 })()}
 </div>
-<button onClick={()=>{setUseCustomTarget(v=>!v);if(useCustomTarget)setCustomTarget('');}} style={{background:useCustomTarget?'rgba(110,231,183,.1)':'none',border:`1px solid ${useCustomTarget?C.green:C.t5}`,borderRadius:6,padding:'4px 8px',color:useCustomTarget?C.green:C.t4,fontSize:10,fontWeight:600,cursor:'pointer',whiteSpace:'nowrap'}}>{useCustomTarget?'Using custom':'Override'}</button>
-</div>
-{useCustomTarget&&(
-<div style={{marginTop:8}}>
-<label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Custom FI target ($)</label>
-<input className="fi" type="text" inputMode="decimal" placeholder={suggestedAnnualExpenses>0?String(Math.round(suggestedAnnualExpenses/withdrawalRate)):'e.g. 1500000'} value={customTarget} onFocus={e=>e.target.select()} onChange={e=>setCustomTarget(e.target.value)} style={{padding:'8px 12px'}}/>
-</div>
-)}
-<div style={{display:'flex',gap:6,marginTop:10}}>
-{[0.04,0.045,0.05,0.055].map(r=>(
-<button key={r} onClick={()=>setWithdrawalRate(r)} className={`rb ${withdrawalRate===r?'on':''}`}>{fmtN(r*100)}%</button>
-))}
-</div>
-<div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:10,paddingTop:10,borderTop:`1px solid ${C.border}`}}>
-<div style={{fontSize:11,color:C.t3}}>Include NZ Super</div>
-<button onClick={()=>setIncludeNzSuper(v=>!v)} style={{background:includeNzSuper?'rgba(110,231,183,.1)':'none',border:`1px solid ${includeNzSuper?C.green:C.t5}`,borderRadius:6,padding:'4px 8px',color:includeNzSuper?C.green:C.t4,fontSize:10,fontWeight:600,cursor:'pointer'}}>{includeNzSuper?'On':'Off'}</button>
-</div>
-{includeNzSuper&&(
-<div style={{marginTop:8}}>
-<label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Expected NZ Super ($/yr)</label>
-<input className="fi" type="text" inputMode="decimal" placeholder="e.g. 27000" value={nzSuperAmount} onFocus={e=>e.target.select()} onChange={e=>setNzSuperAmount(e.target.value)} style={{padding:'8px 12px'}}/>
-<div style={{fontSize:10,color:C.t5,marginTop:4,fontStyle:'italic'}}>Subtracted from annual expenses before applying the {fmtN(withdrawalRate*100)}% rule — reflects that NZ Super may cover part of your living costs in retirement.</div>
-</div>
-)}
-<div style={{fontSize:10,color:C.t5,marginTop:8,fontStyle:'italic'}}>The {fmtN(withdrawalRate*100)}% rule suggests you can withdraw {fmtN(withdrawalRate*100)}% of your portfolio annually without depleting it. This is a guide only and does not account for inflation or market returns.</div>
-</div>
-<div style={{marginBottom:14}}>
-<div onClick={()=>setShowAssumptions(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer',padding:'8px 12px',background:C.bg,border:`1px solid ${C.border}`,borderRadius:showAssumptions?'10px 10px 0 0':'10px'}}>
-<div style={{display:'flex',alignItems:'center',gap:8}}><span style={{fontSize:11,color:C.t3,fontWeight:600}}>Assumptions</span><span style={{fontSize:10,color:C.t5}}>Return {nominalReturn}% · Inflation {inflationRate}% · Real {fmtN(Math.max(0,(parseFloat(nominalReturn)||0)-(parseFloat(inflationRate)||0)))}%</span></div>
-<span style={{color:C.t4,fontSize:13,display:'inline-block',transform:showAssumptions?'rotate(180deg)':'rotate(0deg)',transition:'transform .2s'}}>▾</span>
-</div>
-{showAssumptions&&(
-<div style={{background:C.bg,border:`1px solid ${C.border}`,borderTop:'none',borderRadius:'0 0 10px 10px',padding:'12px 14px'}}>
-<div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10}}>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Nominal return (%)</label><input className="fi" type="text" inputMode="decimal" value={nominalReturn} onFocus={e=>e.target.select()} onChange={e=>setNominalReturn(e.target.value)} style={{padding:'6px 10px',fontSize:13}}/></div>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Inflation (%)</label><input className="fi" type="text" inputMode="decimal" value={inflationRate} onFocus={e=>e.target.select()} onChange={e=>setInflationRate(e.target.value)} style={{padding:'6px 10px',fontSize:13}}/></div>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Real return (%)</label><div style={{background:C.card,border:`1px solid ${C.t5}`,borderRadius:10,padding:'6px 10px'}}><Mono color={Math.max(0,(parseFloat(nominalReturn)||0)-(parseFloat(inflationRate)||0))>0?C.green:C.red} size={13}>{fmtN(Math.max(0,(parseFloat(nominalReturn)||0)-(parseFloat(inflationRate)||0)))}%</Mono></div></div>
-</div>
-<div style={{fontSize:10,color:C.t5,marginTop:8,fontStyle:'italic'}}>Real return = nominal return minus inflation. Used to project inflation-adjusted portfolio growth.</div>
-</div>
-)}
-</div>
-<div style={{marginBottom:14}}>
-<div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:8}}>
-<div style={{fontSize:11,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em'}}>Financial Independence</div>
-<Mono color={fiPct>=100?C.green:C.amber} size={18}>{fmtN(fiPct)}%</Mono>
-</div>
-<div style={{height:12,background:C.border,borderRadius:6,overflow:'hidden',marginBottom:10}}>
-<div style={{height:'100%',width:`${fiPct}%`,background:fiPct>=100?C.green:`linear-gradient(90deg,${C.green},${C.amber})`,borderRadius:6,transition:'width .6s ease'}}/>
-</div>
-<div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8}}>
-{[{label:'Current',val:fmtS(freedomFundTotal),color:freedomFundTotal>=0?C.green:C.red},{label:'Target',val:fmtS(fiTarget),color:C.amber},{label:'Gap',val:fmtS(fiGap),color:C.t2}].map(s=>(
-<div key={s.label} style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:8,padding:'8px 10px'}}>
-<div style={{fontSize:9,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:3}}>{s.label}</div>
-<Mono color={s.color} size={12}>{s.val}</Mono>
-</div>
-))}
-</div>
-<div style={{fontSize:10,color:C.t5,marginTop:6,fontStyle:'italic'}}>Progress is measured against your Freedom Fund ({fmtS(freedomFundTotal)}), not total net worth ({fmtS(netWorth)}) — you can't draw an income from the home you live in or your emergency cash.</div>
-</div>
-<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px',marginBottom:14}}>
-<div style={{fontSize:10,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:8}}>Safe annual withdrawal <span style={{color:C.t5,textTransform:'none',letterSpacing:'normal'}}>({fmtN(withdrawalRate*100)}% rule)</span></div>
-<div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
-<div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:8,padding:'8px 10px'}}>
-<div style={{fontSize:9,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:3}}>From Freedom Fund</div>
-<Mono color={C.green} size={14}>{fmtS(freedomFundTotal*withdrawalRate)}</Mono>
-<div style={{fontSize:10,color:C.t4,marginTop:2}}>per year, on {fmtS(freedomFundTotal)}</div>
-</div>
-<div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:8,padding:'8px 10px'}}>
-<div style={{fontSize:9,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:3}}>From total net worth</div>
-<Mono color={C.t2} size={14}>{fmtS(Math.max(0,netWorth)*withdrawalRate)}</Mono>
-<div style={{fontSize:10,color:C.t4,marginTop:2}}>per year, on {fmtS(Math.max(0,netWorth))}</div>
-</div>
-</div>
-{freedomFundTotal===0&&<div style={{fontSize:10,color:C.amber,marginTop:8,fontStyle:'italic'}}>Tag assets as Freedom Fund in edit mode to see this figure.</div>}
-<div style={{fontSize:10,color:C.t5,marginTop:8,fontStyle:'italic'}}>Freedom Fund is the honest basis — you can't draw an income from the home you live in. Net worth is shown for context only.</div>
-</div>
-<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px',marginBottom:14}}>
-<div style={{fontSize:10,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:8}}>Coast FI</div>
-<div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:10}}>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Current age</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 32" value={freedomMapCfg.currentAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,currentAge:e.target.value}))} style={{padding:'6px 10px',fontSize:13}}/></div>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Retire at</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 65" value={freedomMapCfg.targetAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,targetAge:e.target.value}))} style={{padding:'6px 10px',fontSize:13}}/></div>
-</div>
-{!coast?(
-<div style={{fontSize:11,color:C.t5,fontStyle:'italic'}}>Enter your ages above to see your Coast FI number.</div>
-):(<>
-<div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:6}}>
-<div style={{fontSize:11,color:C.t3}}>Coast number at age {Number(freedomMapCfg.targetAge)||0}</div>
-<Mono color={coast.reached?C.green:C.amber} size={16}>{fmtS(coast.coastNumber)}</Mono>
-</div>
-<div style={{height:8,background:C.border,borderRadius:4,overflow:'hidden',marginBottom:8}}>
-<div style={{height:'100%',width:`${coast.pct}%`,background:coast.reached?C.green:`linear-gradient(90deg,${C.green},${C.amber})`,borderRadius:4,transition:'width .6s ease'}}/>
-</div>
-<div style={{fontSize:11,color:coast.reached?C.green:C.t4,fontWeight:coast.reached?700:400,lineHeight:1.5}}>
-{coast.reached
-?`You've reached Coast FI. If you never invested another dollar, your Freedom Fund alone should reach ${fmtS(fiTarget)} by age ${Number(freedomMapCfg.targetAge)||0}.`
-:`${fmtN(coast.pct)}% there — ${fmtS(coast.gap)} more invested and you could stop contributing entirely.`}
-</div>
-{coast.coastAge&&<div style={{fontSize:10,color:C.t5,marginTop:6}}>At your current Freedom Fund and {fmtN(realAnnualReturn*100)}% real return, it would reach your FI target around age {fmtN(coast.coastAge)} with no further contributions.</div>}
-<div style={{fontSize:10,color:C.t5,marginTop:6,fontStyle:'italic'}}>Coast FI is the point where compounding alone finishes the job — you'd still need to cover your living costs, but you'd no longer need to invest.</div>
-</>)}
-</div>
-{snapshots.length<12&&(
-<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px',textAlign:'center'}}>
-<div style={{fontSize:12,color:C.t4,marginBottom:4}}>Trajectory available after 12 monthly snapshots</div>
-<div style={{fontSize:11,color:C.t5}}>{snapshots.length} of 12 snapshots recorded</div>
-</div>
-)}
-{trajectory&&(
-<div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px'}}>
-<div style={{fontSize:11,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:10}}>Trajectory</div>
-<div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8,marginBottom:10}}>
-{[{label:'Monthly growth',val:`+${fmtS(trajectory.avgMonthlyGrowth)}`,color:trajectory.avgMonthlyGrowth>=0?C.green:C.red},{label:'Years to FI',val:`~${fmtN(trajectory.yearsToFI)} yrs`,color:C.t1},{label:'Target year',val:String(trajectory.targetYear),color:C.cyan}].map(s=>(
-<div key={s.label} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:8,padding:'8px 10px'}}>
-<div style={{fontSize:9,color:C.t3,textTransform:'uppercase',letterSpacing:'.06em',marginBottom:3}}>{s.label}</div>
-<Mono color={s.color} size={12}>{s.val}</Mono>
-</div>
-))}
-</div>
-<div style={{fontSize:10,color:C.t5,fontStyle:'italic'}}>Based on your average monthly net worth growth over the last 12 snapshots, compounded at {fmtN(trajectory.realReturnPct)}% real return p.a. Accuracy improves over time.</div>
-</div>
-)}
-</div>
-</>}
-</div>
-)}
 <div className="card" style={{marginTop:-12}}>
 <div onClick={()=>setShowKiwiSaver(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
 <div>
@@ -3035,7 +3040,14 @@ const[assets,setAssets]=useState(()=>loadLS('ft_assets',[{id:1,label:"Home Value
 const[liabilities,setLiabilities]=useState(()=>loadLS('ft_liabilities',[{id:1,label:"Mortgage",value:500000},{id:2,label:"Car Loan",value:12000}]));
 const[freedomMapCfg,setFreedomMapCfg]=useState(()=>loadLS('ft_freedomMapCfg',{starterBuffer:8000,bufferMonths:3,debtThreshold:6,currentAge:'',targetAge:''}));
 const[kiwisaverCfg,setKiwisaverCfg]=useState(()=>({...DEFAULT_KS_CFG,...loadLS('ft_kiwisaverCfg',{})}));
-const[retirementCfg,setRetirementCfg]=useState(()=>loadLS('ft_retirementCfg',{withdrawalRate:0.04,includeNzSuper:false,nzSuperAmount:'',nominalReturn:'7.0',inflationRate:'2.5',useCustomTarget:false,customTarget:''}));
+const[retirementCfg,setRetirementCfg]=useState(()=>{
+const stored=loadLS('ft_retirementCfg',null);
+if(!stored)return{withdrawalRate:0.035,nzSuperAnnual:'',otherRetirementIncome:'',nominalReturn:'7.0',inflationRate:'2.5',taxDragPct:'1.4',accessibleContributionOverride:'',mortgageAtFI:'clear',endingCategories:DEFAULT_ENDING_CATS,useCustomTarget:false,customTarget:''};
+// Existing settings are kept as-is; only add new keys. The old NZ Super amount carries over.
+const next={...stored};
+if(next.nzSuperAnnual===undefined)next.nzSuperAnnual=stored.nzSuperAmount!=null&&String(stored.nzSuperAmount).trim()!==''?String(stored.nzSuperAmount):'';
+return next;
+});
 const[inflationHistory,setInflationHistory]=useState(()=>loadLS('ft_inflationHistory',{}));
 const[investmentMilestones,setInvestmentMilestones]=useState(()=>loadLS('ft_investmentMilestones',[]));
 const[networthSnapshots,setNetworthSnapshots]=useState(()=>loadLS('ft_networthSnapshots',[]));
@@ -3158,6 +3170,12 @@ const start=parseDt(legacyStart||mortgageLoanCfg.startDate||DEFAULT_LOAN_CFG.sta
 const toDated=ev=>{if(!ev||ev.date)return ev;const{month,...rest}=ev;return{...rest,date:dateKey(mortgageEventDate({month},start))};};
 setMortgagePortions(prev=>prev.map(p=>({...p,rateChanges:(p.rateChanges||[]).map(toDated),lumpSums:(p.lumpSums||[]).map(toDated)})));
 },[]);
+// Flag KiwiSaver assets (locked until NZ Super age) from their label, once.
+useEffect(()=>{
+if(localStorage.getItem('ft_migration_kiwisaverflag'))return;
+localStorage.setItem('ft_migration_kiwisaverflag','1');
+setAssets(prev=>prev.map(a=>a.isKiwiSaver===undefined&&/kiwi\s*saver/i.test(a.label||'')?{...a,isKiwiSaver:true}:a));
+},[]);
 
 async function handleSync(){
 if(!AKAHU_ENABLED)return;
@@ -3233,7 +3251,7 @@ const thisMonth=todayStr.slice(0,7);
 if(networthSnapshots.some(s=>s.date.slice(0,7)===thisMonth))return;
 const totalA=assets.reduce((s,a)=>s+Number(a.value),0);
 const totalL=liabilities.reduce((s,l)=>s+(Number(l.value)||0),0);
-setNetworthSnapshots(prev=>[...prev,{id:Date.now(),date:todayStr,netWorth:totalA-totalL,totalAssets:totalA,totalLiabs:totalL,auto:true}].sort((a,b)=>a.date.localeCompare(b.date)));
+setNetworthSnapshots(prev=>[...prev,{id:Date.now(),date:todayStr,netWorth:totalA-totalL,totalAssets:totalA,totalLiabs:totalL,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalL,auto:true}].sort((a,b)=>a.date.localeCompare(b.date)));
 },[assets,liabilities,networthSnapshots]);
 
 const pDays=PERIODS.find(p=>p.key===displayPeriod).days;
@@ -3277,6 +3295,7 @@ const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mor
 const actualHomeEquity=useMemo(()=>{const start=dateKey(getPeriodStart(displayPeriod));return repaymentSplits.filter(r=>r.date>=start&&r.date<=todayStr).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,displayPeriod]);
 const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
+const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg]);
 const homeEquityBase=actualsMode&&hasActualData?actualIncome:totalIncome;
 const displayHomeEquityRate=homeEquityBase>0?displayHomeEquity/homeEquityBase*100:0;
 const combinedExpCategories=useMemo(()=>{const all=new Set([...expByCategory.map(([c])=>c),...actualByCategory.map(([c])=>c)]);return[...all].map(c=>({cat:c,budgetAmt:expByCategory.find(([x])=>x===c)?.[1]||0,actualAmt:actualByCategory.find(([x])=>x===c)?.[1]||0})).sort((a,b)=>b.actualAmt-a.actualAmt||b.budgetAmt-a.budgetAmt);},[expByCategory,actualByCategory]);
@@ -3380,6 +3399,7 @@ border={c.scenario?"rgba(167,139,250,.7)":c.highlight?(displayBalance>=0?"rgba(1
 labelColor={c.scenario?C.purple:C.t3}/>
 ))}
 </div>
+{freedomPlan.ready&&<div onClick={()=>setView("networth")} style={{fontSize:11,color:C.t3,marginTop:-12,marginBottom:20,cursor:"pointer"}}>{freedomPlan.result.reached?<>Freedom date: <span style={{color:C.green,fontWeight:600}}>{freedomPlan.freedomYear}</span> (age {fmtN(freedomPlan.result.age)})</>:"Freedom date: not reached at current rate"} <span style={{color:C.t5}}>›</span></div>}
 
 <div className="card">
 <div style={{fontSize:13,fontWeight:600,color:C.t2,marginBottom:14}}>Net balance across all periods <span style={{fontSize:11,color:C.t4}}>· tap to switch</span></div>
@@ -3698,7 +3718,7 @@ return(
 </>}
 
 {view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions}/>}
-{view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} displayPeriod={displayPeriod} actualsMode={actualsMode} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
+{view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} displayPeriod={displayPeriod} actualsMode={actualsMode} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
 {view==="goals"&&<GoalsWidget entries={entries} displayPeriod={displayPeriod} goals={goals} setGoals={setGoals} akahuBalances={akahuBalances}/>}
 
 </div>
