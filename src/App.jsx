@@ -1379,7 +1379,6 @@ const monthlySaving=curM-nM;
 return{currentBalance:curBal,currentMonthly:curM,refiMonthly:nM,monthlySaving,interestSaved:curTotalInterest-nTotalInterest,breakEven:monthlySaving>0?nc/monthlySaving:null};
 },[showRefi,refi,portions,portionSchedules]);
 const W=400,H=260,LPAD=52,RPAD=8,PAD=LPAD;
-const xScale=i=>LPAD+i*(W-LPAD-RPAD)/(Math.max(maxScheduleLen/12-1,1));
 const combinedData=useMemo(()=>{
 if(!maxScheduleLen)return[];
 const numYears=Math.ceil(maxScheduleLen/12);
@@ -1395,8 +1394,6 @@ return{year,balance,interest,principal,lump};
 });
 },[portionSchedules,maxScheduleLen]);
 const monthsElapsedGlobal=useMemo(()=>{const start=parseDt(loanCfg.startDate);const today=parseDt(todayStr);return Math.max(0,(today.getFullYear()-start.getFullYear())*12+(today.getMonth()-start.getMonth()));},[loanCfg]);
-const allRateChangeMonths=[...new Set(portions.flatMap(p=>(p.rateChanges||[]).filter(rc=>rc.month>monthsElapsedGlobal).map(rc=>rc.month-monthsElapsedGlobal)))];
-const allLumpSums=portions.flatMap(p=>(p.lumpSums||[]).filter(l=>l.month>monthsElapsedGlobal).map(l=>({...l,month:l.month-monthsElapsedGlobal})));
 const scCombinedData=useMemo(()=>{
 if(!scActive)return null;
 const numYears=Math.ceil(scMaxScheduleLen/12);
@@ -1414,11 +1411,88 @@ return{interest,principal,lump,balance};
 });
 },[scActive,scPortionSchedules,scMaxScheduleLen]);
 const maxStack=Math.max(...combinedData.map(d=>d.interest+d.principal+d.lump),1);
-const minV=Math.min(...combinedData.map(d=>d.balance),0),maxV=Math.max(...combinedData.map(d=>d.balance),1);
-const yScale=v=>H-LPAD-(v-minV)/(maxV-minV)*(H-LPAD-RPAD*4);
-const balPath=combinedData.map((d,i)=>`${i===0?"M":"L"}${xScale(i)},${yScale(d.balance)}`).join(" ");
+// Monthly balance timeline: loan start → today (scheduled) → payoff (projected).
+// A point's balance is the balance on that date, before that date's payment.
+const todayDate=useMemo(()=>parseDt(todayStr),[]);
+const loanStartDate=useMemo(()=>parseDt(loanCfg.startDate),[loanCfg.startDate]);
+const addMonths=(d,n)=>{const x=new Date(d);x.setMonth(x.getMonth()+n);return x;};
+const timeline=useMemo(()=>{
+const pts=[];
+const pastScheds=portions.map(p=>({principal:Number(p.principal)||0,sched:buildSchedule(Number(p.principal)||0,Number(p.annualRate)||0,loanCfg.termYears,loanCfg.startDate,p.rateChanges||[],p.lumpSums||[])}));
+for(let k=0;k<monthsElapsedGlobal;k++){
+const date=addMonths(loanStartDate,k);
+if(date>=todayDate)break;
+const balance=pastScheds.reduce((s,ps)=>s+(k===0?ps.principal:(ps.sched[k-1]?ps.sched[k-1].balance:0)),0);
+pts.push({date,balance,isPast:true});
+}
+pts.push({date:todayDate,balance:combinedBalanceToday,isPast:false,isToday:true,fi:0});
+for(let j=1;j<=maxScheduleLen;j++){
+const balance=portionSchedules.reduce((s,ps)=>s+(ps.schedule[j-1]?ps.schedule[j-1].balance:0),0);
+pts.push({date:addMonths(todayDate,j),balance,isPast:false,fi:j});
+}
+return pts;
+},[portions,loanCfg.termYears,loanCfg.startDate,loanStartDate,todayDate,monthsElapsedGlobal,combinedBalanceToday,portionSchedules,maxScheduleLen]);
+const todayIdx=timeline.findIndex(d=>d.isToday);
+const scTimeline=useMemo(()=>{
+if(!scActive)return null;
+const pts=[{date:todayDate,balance:combinedBalanceToday}];
+for(let j=1;j<=scMaxScheduleLen;j++)pts.push({date:addMonths(todayDate,j),balance:scPortionSchedules.reduce((s,ps)=>s+(ps.schedule[j-1]?ps.schedule[j-1].balance:0),0)});
+return pts;
+},[scActive,scPortionSchedules,scMaxScheduleLen,todayDate,combinedBalanceToday]);
+// One date-based x scale for line, markers, hover and labels.
+const tMin=timeline.length?timeline[0].date.getTime():todayDate.getTime();
+const tMax=Math.max(timeline.length?timeline[timeline.length-1].date.getTime():0,scTimeline&&scTimeline.length?scTimeline[scTimeline.length-1].date.getTime():0,tMin+86400000);
+const xScale=d=>LPAD+(new Date(d).getTime()-tMin)/(tMax-tMin)*(W-LPAD-RPAD);
+const maxV=Math.max(totalPrincipal,...timeline.map(d=>d.balance),1);
+const yScale=v=>H-LPAD-Math.max(0,v)/maxV*(H-LPAD-RPAD*4);
+const toPath=pts=>pts.map((d,i)=>`${i===0?"M":"L"}${xScale(d.date).toFixed(2)},${yScale(d.balance).toFixed(2)}`).join(" ");
+const pastPath=todayIdx>0?toPath(timeline.slice(0,todayIdx+1)):null;
+const futurePath=todayIdx>=0?toPath(timeline.slice(todayIdx)):null;
+const balPath=toPath(timeline);
+const scenPath=scTimeline?toPath(scTimeline):null;
+const balanceAt=date=>{
+const t=new Date(date).getTime();
+if(!timeline.length)return 0;
+if(t<=timeline[0].date.getTime())return timeline[0].balance;
+for(let i=1;i<timeline.length;i++){const a=timeline[i-1],b=timeline[i];const ta=a.date.getTime(),tb=b.date.getTime();if(t<=tb)return a.balance+(b.balance-a.balance)*(t-ta)/(tb-ta);}
+return timeline[timeline.length-1].balance;
+};
+const yearTicks=useMemo(()=>{
+if(!timeline.length)return[];
+const ticks=[];
+for(let k=0;;k+=5){const d=new Date(loanStartDate);d.setFullYear(d.getFullYear()+k);if(d.getTime()>tMax)break;if(d.getTime()>=tMin)ticks.push(d);}
+return ticks;
+},[timeline,loanStartDate,tMin,tMax]);
 const barW=Math.max(1,(W-LPAD-RPAD)/combinedData.length-1);
-const scenPath=scActive&&scCombinedData?scCombinedData.map((d,i)=>`${i===0?"M":"L"}${xScale(i)},${yScale(Math.max(0,d.balance))}`).join(" "):null;
+const barX=i=>LPAD+i*(barW+1);
+const curYearBarIdx=Math.max(0,combinedData.findIndex(d=>d.year===todayDate.getFullYear()));
+const[reduceMotion,setReduceMotion]=useState(()=>typeof window!=="undefined"&&!!window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+useEffect(()=>{
+if(typeof window==="undefined"||!window.matchMedia)return;
+const mq=window.matchMedia("(prefers-reduced-motion: reduce)");
+const h=e=>setReduceMotion(e.matches);
+if(mq.addEventListener){mq.addEventListener("change",h);return()=>mq.removeEventListener("change",h);}
+mq.addListener(h);return()=>mq.removeListener(h);
+},[]);
+useEffect(()=>{setHoverIdx(null);},[chartView]);
+const todayPt=todayIdx>=0?{x:xScale(todayDate),y:yScale(combinedBalanceToday)}:null;
+const todayLabel=`Today · ${fmtS(combinedBalanceToday)}`;
+const todayLabelPos=(()=>{
+if(!todayPt)return null;
+const tw=todayLabel.length*5.4;// approx width at fontSize 9
+if(todayPt.y-12>=10){
+// above the dot
+if(todayPt.x-tw/2<LPAD)return{x:Math.max(todayPt.x-4,LPAD),y:todayPt.y-10,anchor:"start"};
+if(todayPt.x+tw/2>W-RPAD)return{x:Math.min(todayPt.x+4,W-RPAD),y:todayPt.y-10,anchor:"end"};
+return{x:todayPt.x,y:todayPt.y-10,anchor:"middle"};
+}
+// too close to the top: left of the dot, or right if no room on the left
+if(todayPt.x-8-tw>=0)return{x:todayPt.x-8,y:todayPt.y+3,anchor:"end"};
+return{x:todayPt.x+8,y:todayPt.y+12,anchor:"start"};
+})();
+const nearestIdx=t=>{let best=0,bd=Infinity;timeline.forEach((d,i)=>{const dd=Math.abs(d.date.getTime()-t);if(dd<bd){bd=dd;best=i;}});return best;};
+const hoverPt=chartView==="balance"&&hoverIdx!==null?timeline[hoverIdx]:null;
+const hoverBar=chartView==="split"&&hoverIdx!==null?combinedData[hoverIdx]:null;
 
 return(
 <div style={{background:C.card,borderRadius:16,overflow:"hidden",marginBottom:16}}>
@@ -1522,19 +1596,35 @@ return(
 )}
 <div style={{margin:"0 -20px",marginBottom:6}} onMouseLeave={()=>setHoverIdx(null)}>
 <svg width="100%" height="260" viewBox={`0 0 ${W} ${H+36}`} style={{display:"block",cursor:"crosshair"}}
-onMouseMove={e=>{const rect=e.currentTarget.getBoundingClientRect();const mx=(e.clientX-rect.left)*(W/rect.width);const idx=Math.round((mx-PAD)/(W-PAD*2)*(combinedData.length-1));setHoverIdx(Math.max(0,Math.min(combinedData.length-1,idx)));}}>
+onMouseMove={e=>{const rect=e.currentTarget.getBoundingClientRect();const vbH=H+36;const sc=Math.min(rect.width/W,rect.height/vbH);const mx=(e.clientX-rect.left-(rect.width-W*sc)/2)/sc;
+if(chartView==="balance"){if(!timeline.length)return;const t=tMin+(mx-LPAD)/(W-LPAD-RPAD)*(tMax-tMin);setHoverIdx(nearestIdx(t));}
+else{if(!combinedData.length)return;const idx=Math.floor((mx-LPAD)/(barW+1));setHoverIdx(Math.max(0,Math.min(combinedData.length-1,idx)));}}}>
 {chartView==="balance"&&<>
 <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={C.green} stopOpacity=".18"/><stop offset="100%" stopColor={C.green} stopOpacity=".01"/></linearGradient></defs>
-<path d={`${balPath} L${xScale(combinedData.length-1)},${H-LPAD} L${xScale(0)},${H-LPAD} Z`} fill="url(#bg)"/>
-<path d={balPath} fill="none" stroke={C.green} strokeWidth={2}/>
+{timeline.length>1&&<path d={`${balPath} L${xScale(timeline[timeline.length-1].date)},${H-LPAD} L${xScale(timeline[0].date)},${H-LPAD} Z`} fill="url(#bg)"/>}
+{pastPath&&<path d={pastPath} fill="none" stroke={C.green} strokeWidth={2} strokeOpacity={.5} strokeLinejoin="round"/>}
+{futurePath&&<path d={futurePath} fill="none" stroke={C.green} strokeWidth={2} strokeLinejoin="round"/>}
 {scenPath&&<path d={scenPath} fill="none" stroke={C.purple} strokeWidth={2} strokeDasharray="5 3"/>}
-{allRateChangeMonths.map((month,i)=>{const yi=Math.floor(month/12);if(yi>=combinedData.length)return null;return <line key={i} x1={xScale(yi)} y1={RPAD*2} x2={xScale(yi)} y2={H-LPAD} stroke={C.amber} strokeWidth={1} strokeDasharray="3 2" opacity={.7}/>;}) }
-{allLumpSums.map((l,i)=>{const yi=Math.floor(l.month/12);if(yi>=combinedData.length)return null;return <circle key={i} cx={xScale(yi)} cy={yScale((combinedData[yi]&&combinedData[yi].balance)||0)} r={4} fill={C.purple} stroke={C.bg} strokeWidth={1.5}/>;}) }
+{portions.flatMap(p=>(p.rateChanges||[]).map(rc=>rc.month)).filter((m,i,arr)=>arr.indexOf(m)===i).map(month=>{const d=addMonths(loanStartDate,month);const t=d.getTime();if(t<tMin||t>tMax)return null;const x=xScale(d);return <line key={`rc${month}`} x1={x} y1={RPAD*2} x2={x} y2={H-LPAD} stroke={C.amber} strokeWidth={1} strokeDasharray="3 2" opacity={.7}/>;})}
+{portions.flatMap(p=>(p.lumpSums||[]).map(l=>({...l,pid:p.id}))).map((l,i)=>{const d=addMonths(loanStartDate,l.month);const t=d.getTime();if(t<tMin||t>tMax)return null;return <circle key={`ls${i}`} cx={xScale(d)} cy={yScale(balanceAt(d))} r={4} fill={C.purple} stroke={C.bg} strokeWidth={1.5}/>;})}
 {[0,.25,.5,.75,1].map(f=><text key={f} x={LPAD-4} y={yScale(totalPrincipal*f)+4} fill={C.t5} fontSize={9} textAnchor="end">{fmtS(totalPrincipal*f)}</text>)}
-{hoverIdx!==null&&combinedData[hoverIdx]&&<circle cx={xScale(hoverIdx)} cy={yScale(combinedData[hoverIdx].balance)} r={4} fill={C.green} stroke={C.bg} strokeWidth={2}/>}
+{todayPt&&<g pointerEvents="none">
+<line x1={todayPt.x} y1={todayPt.y} x2={todayPt.x} y2={H-LPAD} stroke={C.green} strokeWidth={1} strokeDasharray="2 3" opacity={.6}/>
+{!reduceMotion&&<circle cx={todayPt.x} cy={todayPt.y} r={4} fill="none" stroke={C.green} strokeWidth={1.5} opacity={.6}>
+<animate attributeName="r" from="4" to="12" dur="1.8s" repeatCount="indefinite"/>
+<animate attributeName="opacity" from=".6" to="0" dur="1.8s" repeatCount="indefinite"/>
+</circle>}
+<circle cx={todayPt.x} cy={todayPt.y} r={4} fill={C.green} stroke={C.bg} strokeWidth={2}/>
+{todayLabelPos&&<text x={todayLabelPos.x} y={todayLabelPos.y} textAnchor={todayLabelPos.anchor} fill={C.green} fontSize={9} fontWeight={600}>{todayLabel}</text>}
+</g>}
+{yearTicks.map(d=>{const x=xScale(d);const anchor=x-12<LPAD?"start":x+12>W-RPAD?"end":"middle";return <text key={d.getTime()} x={x} y={H+18} textAnchor={anchor} fill={C.t5} fontSize={9}>{d.getFullYear()}</text>;})}
+{hoverPt&&<>
+<line x1={xScale(hoverPt.date)} y1={RPAD*2} x2={xScale(hoverPt.date)} y2={H-LPAD} stroke={C.t4} strokeWidth={1} strokeDasharray="2 2"/>
+<circle cx={xScale(hoverPt.date)} cy={yScale(hoverPt.balance)} r={4} fill={C.green} stroke={C.bg} strokeWidth={2}/>
+</>}
 </>}
 {chartView==='split'&&combinedData.map((d,i)=>{
-const x=LPAD+i*(barW+1);
+const x=barX(i);
 const chartH=H-LPAD-RPAD*2;
 const sd=scActive&&scCombinedData?scCombinedData[i]:null;
 const bars=sd||d;
@@ -1551,14 +1641,25 @@ return(
 </g>
 );
 })}
-{combinedData.map((d,i)=>i%5===0?<text key={i} x={xScale(i)} y={H+18} textAnchor="middle" fill={C.t5} fontSize={9}>{d.year}</text>:null)}
-{hoverIdx!==null&&combinedData[hoverIdx]&&<line x1={xScale(hoverIdx)} y1={RPAD*2} x2={xScale(hoverIdx)} y2={H-LPAD} stroke={C.t4} strokeWidth={1} strokeDasharray="2 2"/>}
+{chartView==='split'&&combinedData.length>0&&<g pointerEvents="none">
+<line x1={barX(curYearBarIdx)+barW/2} y1={RPAD*2} x2={barX(curYearBarIdx)+barW/2} y2={H-LPAD} stroke={C.t2} strokeWidth={1} strokeDasharray="2 3" opacity={.8}/>
+<text x={barX(curYearBarIdx)+barW/2+3} y={RPAD*2+8} textAnchor="start" fill={C.t2} fontSize={9}>Today</text>
+</g>}
+{chartView==='split'&&combinedData.map((d,i)=>i%5===0?<text key={i} x={barX(i)+barW/2} y={H+18} textAnchor={i===0?"start":"middle"} fill={C.t5} fontSize={9}>{d.year}</text>:null)}
+{hoverBar&&<line x1={barX(hoverIdx)+barW/2} y1={RPAD*2} x2={barX(hoverIdx)+barW/2} y2={H-LPAD} stroke={C.t4} strokeWidth={1} strokeDasharray="2 2"/>}
 </svg>
 </div>
-{hoverIdx!==null&&combinedData[hoverIdx]&&(
+{hoverPt&&(()=>{const sc=scTimeline&&hoverPt.fi!=null?scTimeline[hoverPt.fi]:null;return(
 <div style={{background:C.border,border:`1px solid ${C.t5}`,borderRadius:10,padding:"10px 14px",marginTop:8,display:"flex",gap:16,flexWrap:"wrap"}}>
-<div style={{fontSize:12,fontWeight:700,color:C.t1,minWidth:"100%"}}>{combinedData[hoverIdx].year}</div>
-{[{l:"Balance",v:fmt(combinedData[hoverIdx].balance),c:C.green},{l:"Interest",v:fmt(combinedData[hoverIdx].interest),c:C.red},{l:"Principal",v:fmt(combinedData[hoverIdx].principal),c:C.green},...(combinedData[hoverIdx].lump>0?[{l:"Lump sum",v:fmt(combinedData[hoverIdx].lump),c:C.purple}]:[]),...(scActive&&scCombinedData&&scCombinedData[hoverIdx]?[{l:"Sc. balance",v:fmt(scCombinedData[hoverIdx].balance),c:C.purple},{l:"Sc. interest",v:fmt(scCombinedData[hoverIdx].interest),c:C.purple}]:[])].map(s=>(
+<div style={{fontSize:12,fontWeight:700,color:C.t1,minWidth:"100%"}}>{MON_SHORT[hoverPt.date.getMonth()]} {hoverPt.date.getFullYear()} <span style={{fontSize:10,fontWeight:600,color:C.t3}}>· {hoverPt.isToday?"today":hoverPt.isPast?"scheduled":"projected"}</span></div>
+{[{l:"Balance",v:fmt(hoverPt.balance),c:C.green},...(sc?[{l:"Sc. balance",v:fmt(sc.balance),c:C.purple}]:[])].map(s=>(
+<div key={s.l}><div style={{fontSize:10,color:C.t3}}>{s.l}</div><Mono color={s.c} size={12}>{s.v}</Mono></div>
+))}
+</div>);})()}
+{hoverBar&&(
+<div style={{background:C.border,border:`1px solid ${C.t5}`,borderRadius:10,padding:"10px 14px",marginTop:8,display:"flex",gap:16,flexWrap:"wrap"}}>
+<div style={{fontSize:12,fontWeight:700,color:C.t1,minWidth:"100%"}}>{hoverBar.year}</div>
+{[{l:"Balance",v:fmt(hoverBar.balance),c:C.green},{l:"Interest",v:fmt(hoverBar.interest),c:C.red},{l:"Principal",v:fmt(hoverBar.principal),c:C.green},...(hoverBar.lump>0?[{l:"Lump sum",v:fmt(hoverBar.lump),c:C.purple}]:[]),...(scActive&&scCombinedData&&scCombinedData[hoverIdx]?[{l:"Sc. balance",v:fmt(scCombinedData[hoverIdx].balance),c:C.purple},{l:"Sc. interest",v:fmt(scCombinedData[hoverIdx].interest),c:C.purple}]:[])].map(s=>(
 <div key={s.l}><div style={{fontSize:10,color:C.t3}}>{s.l}</div><Mono color={s.c} size={12}>{s.v}</Mono></div>
 ))}
 </div>
