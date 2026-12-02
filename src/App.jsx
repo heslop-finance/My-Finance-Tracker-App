@@ -217,72 +217,139 @@ cursor=segmentEnd;
 }
 return multiplier;
 }
-function buildSchedule(principal,annualRate,termYears,startDateStr,rateChanges,lumpSums){
-if(!principal||!annualRate||!termYears)return[];
-const totalMonths=Math.round(termYears*12);
-const rateAt=mi=>{let r=annualRate;rateChanges.slice().sort((a,b)=>a.month-b.month).forEach(rc=>{if(mi>=rc.month)r=rc.rate;});return r;};
-let bal=principal;const schedule=[];const start=parseDt(startDateStr);
-for(let mi=0;mi<totalMonths&&bal>0;mi++){
-const ar=rateAt(mi),mo=ar/100/12,n=totalMonths-mi;
-const payment=bal*mo*Math.pow(1+mo,n)/(Math.pow(1+mo,n)-1);
-const lump=(lumpSums.find(l=>l.month===mi)||{amount:0}).amount;
-const interest=bal*mo,principalPart=Math.min(payment-interest,bal);
-bal=Math.max(0,bal-principalPart-lump);
-const date=new Date(start);date.setMonth(date.getMonth()+mi);
-schedule.push({mi,date,label:`${MON_SHORT[date.getMonth()]} ${date.getFullYear()}`,payment:payment+lump,interest,principal:principalPart+lump,lump,balance:bal,rate:ar});
+// ── MORTGAGE ENGINE ──────────────────────────────────────────
+// NZ-style: repayments on a fixed cadence (weekly/fortnightly/monthly), interest
+// accrued daily (balance × rate ÷ 365 × days), repayment amount set by the bank.
+const PAY_FREQS={weekly:{ppy:52,days:7,adj:"Weekly",noun:"week"},fortnightly:{ppy:26,days:14,adj:"Fortnightly",noun:"fortnight"},monthly:{ppy:12,days:null,adj:"Monthly",noun:"month"}};
+const PERIOD_PPY={weekly:52,fortnightly:26,monthly:12,yearly:1};
+const MORTGAGE_CAP_YEARS=50;
+const DAY_MS=86400000;
+const payFreq=f=>PAY_FREQS[f]?f:"fortnightly";
+const daysBetween=(a,b)=>Math.round((b-a)/DAY_MS);
+function addPayPeriods(anchor,freq,n){
+const f=payFreq(freq);const d=new Date(anchor);
+if(f==="monthly"){const day=anchor.getDate();d.setDate(1);d.setMonth(d.getMonth()+n);d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));return d;}
+d.setDate(d.getDate()+n*PAY_FREQS[f].days);return d;
 }
-return schedule;
+const periodRate=(annualRate,freq)=>(Number(annualRate)||0)/100*(payFreq(freq)==="monthly"?365/12:PAY_FREQS[payFreq(freq)].days)/365;
+function annuityPayment(balance,annualRate,freq,n){
+if(!(balance>0))return 0;if(!(n>0))return balance;
+const r=periodRate(annualRate,freq);if(r<=0)return balance/n;
+return balance*r/(1-Math.pow(1+r,-n));
+}
+// Number of payment dates from firstDate (inclusive) up to endDate (inclusive).
+function countPayments(firstDate,freq,endDate){
+if(firstDate>endDate)return 0;
+const f=payFreq(freq);
+if(f!=="monthly")return Math.floor(daysBetween(firstDate,endDate)/PAY_FREQS[f].days)+1;
+let n=0;while(n<=12*MORTGAGE_CAP_YEARS&&addPayPeriods(firstDate,f,n)<=endDate)n++;return n;
+}
+// Rate changes / lump sums are stored as {date}; legacy entries used a month offset from loan start.
+function mortgageEventDate(ev,loanStart){if(ev&&ev.date)return parseDt(ev.date);const d=new Date(loanStart);d.setMonth(d.getMonth()+(Number(ev&&ev.month)||0));return d;}
+function loanEndDate(loanCfg){const d=parseDt(loanCfg.startDate);d.setMonth(d.getMonth()+Math.round((Number(loanCfg.termYears)||0)*12));return d;}
+// One engine for past and forward schedules. Steps payment date by payment date from firstPayment;
+// interest accrues daily from accrueFrom, piecewise across rate changes and lump sums.
+// At a rate change: atRefix 'keepEndDate' recalculates the repayment to finish by endDate,
+// 'keepRepayment' keeps it and lets the term move. Stops at zero or after 50 years.
+function runMortgageSchedule({balance,annualRate,repayment,extra=0,freq,firstPayment,accrueFrom,endDate,atRefix="keepEndDate",rateChanges=[],lumpSums=[]}){
+const f=payFreq(freq),out=[];
+let bal=Math.max(0,Number(balance)||0),rate=Number(annualRate)||0,pmt=Math.max(0,Number(repayment)||0);
+const ext=Math.max(0,Number(extra)||0);
+if(bal<=0.005||!firstPayment)return out;
+const events=[
+...rateChanges.map(r=>({t:r.date.getTime(),type:"rate",rate:Number(r.rate)})).filter(e=>isFinite(e.rate)),
+...lumpSums.map(l=>({t:l.date.getTime(),type:"lump",amount:Math.max(0,Number(l.amount)||0)})).filter(e=>e.amount>0),
+].sort((a,b)=>a.t-b.t||(a.type==="rate"?-1:1));
+const from=(accrueFrom||firstPayment).getTime();
+let ei=0;while(ei<events.length&&events[ei].t<from)ei++;
+const capEnd=new Date(firstPayment);capEnd.setFullYear(capEnd.getFullYear()+MORTGAGE_CAP_YEARS);
+let cursor=from;
+for(let k=0;;k++){
+const d=addPayPeriods(firstPayment,f,k);if(d>capEnd)break;
+const dt=d.getTime();let interest=0,lump=0,refixed=false;
+while(ei<events.length&&events[ei].t<=dt){
+const ev=events[ei++];
+interest+=bal*rate/100/365*Math.max(0,daysBetween(cursor,ev.t));cursor=Math.max(cursor,ev.t);
+if(ev.type==="rate"){rate=ev.rate;refixed=true;}else{const a=Math.min(ev.amount,bal);bal-=a;lump+=a;}
+}
+interest+=bal*rate/100/365*Math.max(0,daysBetween(cursor,dt));cursor=dt;
+if(refixed&&atRefix!=="keepRepayment"){const n=countPayments(d,f,endDate);if(n>0)pmt=annuityPayment(bal,rate,f,n);}
+const due=bal+interest;
+const paid=Math.min(pmt+ext,due);
+if(paid<=interest&&due>paid+0.005)break; // repayment no longer covers interest
+const principal=paid-interest;
+bal=Math.max(0,bal-principal);
+out.push({date:d,payment:paid,interest,principal,lump,balance:bal<=0.005?0:bal,rate,repayment:pmt});
+if(bal<=0.005)break;
+}
+return out;
+}
+// Repayment from the last 3 Debt Repayments: the amount seen most often; with no repeat, ignore
+// one-off amounts more than 10% away from the rest (lump sums).
+function detectRepayment(transactions,accountId){
+if(!accountId)return null;
+const reps=transactions.filter(t=>t.account===accountId&&(t.isDebtRepayment||t.ledgerlyCategory==="Debt Repayment")).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,3);
+if(!reps.length)return null;
+const amts=reps.map(t=>Math.round(Math.abs(t.amount)*100)/100);
+const counts={};amts.forEach(a=>{counts[a]=(counts[a]||0)+1;});
+const[modeAmt,modeCount]=Object.entries(counts).sort((a,b)=>b[1]-a[1])[0];
+let amount;
+if(modeCount>=2)amount=Number(modeAmt);
+else{const sorted=[...amts].sort((a,b)=>a-b);const med=sorted[Math.floor((sorted.length-1)/2)];const kept=amts.filter(a=>med>0&&Math.abs(a-med)/med<=0.1);amount=kept.length?kept[0]:med;}
+if(!(amount>0))return null;
+const last=reps.find(t=>Math.abs(Math.abs(t.amount)-amount)/amount<=0.1)||reps[0];
+return{amount,lastDate:last.date};
+}
+function portionTodayState(p,loanCfg,transactions=[]){
+const freq=payFreq(loanCfg.paymentFrequency);const atRefix=loanCfg.atRefix==="keepRepayment"?"keepRepayment":"keepEndDate";
+const start=parseDt(loanCfg.startDate);const today=parseDt(todayStr);const endDate=loanEndDate(loanCfg);
+const principal=Number(p.principal)||0,rate0=Number(p.annualRate)||0;
+const rateChanges=(p.rateChanges||[]).map(rc=>({...rc,date:mortgageEventDate(rc,start),rate:Number(rc.rate)})).filter(rc=>rc.rate>=0&&isFinite(rc.rate)).sort((a,b)=>a.date-b.date);
+const lumpSums=(p.lumpSums||[]).map(l=>({...l,date:mortgageEventDate(l,start),amount:Number(l.amount)||0})).filter(l=>l.amount>0).sort((a,b)=>a.date-b.date);
+const firstFromStart=addPayPeriods(start,freq,1);
+const originalRepayment=annuityPayment(principal,rate0,freq,countPayments(firstFromStart,freq,endDate));
+const pastSchedule=runMortgageSchedule({balance:principal,annualRate:rate0,repayment:originalRepayment,freq,firstPayment:firstFromStart,accrueFrom:start,endDate,atRefix,rateChanges,lumpSums});
+const toDate=pastSchedule.filter(e=>e.date<=today);
+const scheduledBalance=toDate.length?toDate[toDate.length-1].balance:principal;
+const balance=(p.akahuAccountId&&p.liveBalance!=null)?Number(p.liveBalance)||0:scheduledBalance;
+let currentRate=rate0;rateChanges.forEach(rc=>{if(rc.date<=today)currentRate=rc.rate;});
+const detected=detectRepayment(transactions,p.akahuAccountId);
+// Next payment date: last detected repayment + period, else loan start + n periods.
+const anchor=detected?parseDt(detected.lastDate):start;
+let k=1;while(k<20000&&addPayPeriods(anchor,freq,k)<=today)k++;
+const nextPaymentDate=addPayPeriods(anchor,freq,k),lastPaymentDate=addPayPeriods(anchor,freq,k-1);
+const remainingPayments=countPayments(nextPaymentDate,freq,endDate);
+const override=Number(p.repaymentOverride);
+let repayment,repaymentSource;
+if(p.repaymentOverride!=null&&String(p.repaymentOverride).trim()!==""&&override>0){repayment=override;repaymentSource="manual";}
+else if(detected){repayment=detected.amount;repaymentSource="detected";}
+else{repayment=annuityPayment(balance,currentRate,freq,Math.max(1,remainingPayments));repaymentSource="calculated";}
+return{balance,currentRate,repayment,repaymentSource,scheduledPayment:repayment,freq,atRefix,endDate,nextPaymentDate,lastPaymentDate,remainingPayments,
+rateChanges,lumpSums,futureRateChanges:rateChanges.filter(rc=>rc.date>today),futureLumpSums:lumpSums.filter(l=>l.date>today),pastSchedule,scheduledBalance};
+}
+function buildForwardSchedule(state,extraPerPayment=0,lumpNow=0,rateChangesOverride=null){
+return runMortgageSchedule({balance:Math.max(0,state.balance-(Number(lumpNow)||0)),annualRate:state.currentRate,repayment:state.repayment,extra:extraPerPayment,freq:state.freq,
+firstPayment:state.nextPaymentDate,accrueFrom:state.lastPaymentDate,endDate:state.endDate,atRefix:state.atRefix,rateChanges:rateChangesOverride||state.futureRateChanges,lumpSums:state.futureLumpSums});
+}
+// Stress test: +bump% from the next refix (next entered rate change, else fixedUntil, else next payment).
+function stressRateChanges(state,fixedUntil,bump=1){
+const today=parseDt(todayStr);
+if(state.futureRateChanges.length)return state.futureRateChanges.map(rc=>({...rc,rate:rc.rate+bump}));
+const fu=fixedUntil?parseDt(fixedUntil):null;
+return[{date:fu&&fu>today?fu:state.nextPaymentDate,rate:state.currentRate+bump}];
 }
 function aggregateSchedules(psList){
-const maxLen=Math.max(0,...psList.map(ps=>ps.schedule.length));
-const monthlyPmt=psList.reduce((s,ps)=>s+(ps.schedule.length?ps.schedule[0].payment:0),0);
 const totalInterest=psList.reduce((s,ps)=>s+ps.schedule.reduce((ss,m)=>ss+m.interest,0),0);
-const longestSchedule=psList.find(ps=>ps.schedule.length===maxLen)?.schedule||[];
-const paidOffDate=longestSchedule.length?longestSchedule[longestSchedule.length-1].date:null;
-const balanceToday=psList.reduce((s,ps)=>{
-if(!ps.schedule.length)return s;
-const cur=ps.schedule.find(m=>new Date(m.date)>=parseDt(todayStr));
-return s+(cur?cur.balance:ps.schedule[ps.schedule.length-1].balance);
-},0);
-return{maxLen,monthlyPmt,totalInterest,paidOffDate,balanceToday};
+const paidOffDate=psList.reduce((m,ps)=>{const l=ps.schedule[ps.schedule.length-1];return l&&(!m||l.date>m)?l.date:m;},null);
+const repayment=psList.reduce((s,ps)=>s+(ps.repayment||0),0);
+const yearsLeft=paidOffDate?Math.max(0,(paidOffDate-parseDt(todayStr))/DAY_MS/365.25):0;
+return{totalInterest,paidOffDate,repayment,yearsLeft};
 }
-function portionTodayState(p,loanCfg){
-const start=parseDt(loanCfg.startDate);const today=parseDt(todayStr);
-const monthsElapsed=Math.max(0,(today.getFullYear()-start.getFullYear())*12+(today.getMonth()-start.getMonth()));
-const principal=Number(p.principal)||0,rate=Number(p.annualRate)||0;
-const originalSchedule=buildSchedule(principal,rate,loanCfg.termYears,loanCfg.startDate,p.rateChanges||[],p.lumpSums||[]);
-const idx=Math.min(monthsElapsed,Math.max(0,originalSchedule.length-1));
-const curEntry=originalSchedule[idx];
-const scheduledPayment=curEntry?curEntry.payment-(curEntry.lump||0):0;
-const scheduledBalance=monthsElapsed>0&&originalSchedule[monthsElapsed-1]?originalSchedule[monthsElapsed-1].balance:principal;
-const balance=(p.akahuAccountId&&p.liveBalance!=null)?p.liveBalance:scheduledBalance;
-let currentRate=rate;(p.rateChanges||[]).slice().sort((a,b)=>a.month-b.month).forEach(rc=>{if(monthsElapsed>=rc.month)currentRate=rc.rate;});
-const futureRateChanges=(p.rateChanges||[]).filter(rc=>rc.month>monthsElapsed).map(rc=>({...rc,month:rc.month-monthsElapsed}));
-const futureLumpSums=(p.lumpSums||[]).filter(l=>l.month>monthsElapsed).map(l=>({...l,month:l.month-monthsElapsed}));
-return{balance,currentRate,scheduledPayment,futureRateChanges,futureLumpSums,monthsElapsed};
-}
-
-function buildForwardSchedule(state,extraMonthly=0,lumpNow=0){
-const basePayment=state.scheduledPayment;
-let bal=Math.max(0,state.balance-(Number(lumpNow)||0));
-const extra=Number(extraMonthly)||0;
-if(bal<=0.01||basePayment<=0)return[];
-const sc=[];const today=parseDt(todayStr);const CAP=600;
-for(let mi=0;mi<CAP&&bal>0.01;mi++){
-let ar=state.currentRate;
-state.futureRateChanges.slice().sort((a,b)=>a.month-b.month).forEach(rc=>{if(mi>=rc.month)ar=rc.rate;});
-const mo=ar/100/12;
-const interest=bal*mo;
-if(basePayment+extra<=interest)break;
-const lump=(state.futureLumpSums.find(l=>l.month===mi)||{amount:0}).amount;
-const principalPart=Math.min(Math.max(0,basePayment-interest),bal);
-const extraPrin=Math.min(extra,Math.max(0,bal-principalPart-lump));
-bal=Math.max(0,bal-principalPart-lump-extraPrin);
-const date=new Date(today);date.setMonth(date.getMonth()+mi);
-sc.push({mi,date,payment:basePayment+lump+extraPrin,interest,principal:principalPart+lump+extraPrin,lump:lump+extraPrin,balance:bal,rate:ar});
-}
-return sc;
-}
+// Per-payment repayment converted to a display period (e.g. fortnightly ×26/12 for monthly).
+const repaymentPerPeriod=(repayment,freq,periodKey)=>repayment*PAY_FREQS[payFreq(freq)].ppy/(PERIOD_PPY[periodKey]||12);
+// Balance at a date across portions: balance after the last payment on/before it, else the start balance.
+function balanceAtDate(schedule,startBalance,date){let b=startBalance;for(const e of schedule){if(e.date>date)break;b=e.balance;}return b;}
+const monthEnd=(y,m)=>new Date(y,m+1,0);
 
 // ── CSS ────────────────────────────────────────────────────────
 const CSS=`
@@ -1276,31 +1343,46 @@ return(
 
 // ── MORTGAGE ──────────────────────────────────────────────────
 const DEFAULT_MORT={principal:500000,annualRate:6.5,termYears:30,startDate:"2025-01-01",fixedUntil:""};
-const DEFAULT_LOAN_CFG={startDate:"2025-01-01",termYears:30};
+const DEFAULT_LOAN_CFG={startDate:"2025-01-01",termYears:30,paymentFrequency:"fortnightly",atRefix:"keepEndDate"};
 
 function portionRateAlert(p){
 if(!p.fixedUntil)return null;
 const expiry=parseDt(p.fixedUntil),daysLeft=Math.round((expiry-parseDt(todayStr))/(1000*60*60*24));
-if(daysLeft<0)return{color:C.red,icon:"⚠️",title:`${p.label} — fixed rate has expired`,msg:`Expired ${Math.abs(daysLeft)} days ago`};
+if(daysLeft<0)return null; // handled by the "Fixed term ended" banner on the portion
 if(daysLeft<=90)return{color:C.red,icon:"🔔",title:`${p.label} — fixed rate expiring soon`,msg:`${daysLeft} days left · ${p.fixedUntil}`};
 if(daysLeft<=180)return{color:C.amber,icon:"📅",title:`${p.label} — fixed rate expiring in ${daysLeft} days`,msg:`Expires ${p.fixedUntil}`};
 return null;
 }
 
-function PortionDetail({portion,loanCfg,updatePortion,akahuBalances=[]}){
+function fixedTermEnded(p,loanCfg){
+if(!p.fixedUntil)return false;
+const fu=parseDt(p.fixedUntil);if(fu>=parseDt(todayStr))return false;
+const start=parseDt(loanCfg.startDate);
+return!(p.rateChanges||[]).some(rc=>mortgageEventDate(rc,start)>=fu);
+}
+function PortionDetail({portion,loanCfg,updatePortion,akahuBalances=[],state=null,rateFormRequest=null}){
 const[showRF,setShowRF]=useState(false);
 const[showLF,setShowLF]=useState(false);
-const[newRate,setNewRate]=useState({month:12,rate:6.0});
-const[newLump,setNewLump]=useState({month:12,amount:10000,note:""});
-const rateChanges=portion.rateChanges||[];
-const lumpSums=portion.lumpSums||[];
+const[newRate,setNewRate]=useState({date:todayStr,rate:''});
+const[newLump,setNewLump]=useState({date:todayStr,amount:'',note:''});
+useEffect(()=>{if(rateFormRequest){setShowRF(true);setNewRate(r=>({...r,date:rateFormRequest.date||r.date}));}},[rateFormRequest]);
+const start=parseDt(loanCfg.startDate);
+const rateChanges=(portion.rateChanges||[]).map((rc,i)=>({rc,i,date:mortgageEventDate(rc,start)})).sort((a,b)=>a.date-b.date);
+const lumpSums=(portion.lumpSums||[]).map((l,i)=>({l,i,date:mortgageEventDate(l,start)})).sort((a,b)=>a.date-b.date);
+const freqInfo=PAY_FREQS[payFreq(loanCfg.paymentFrequency)];
+const fmtDay=d=>`${d.getDate()} ${MON_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+const lbl={fontSize:11,color:C.t3,display:"block",marginBottom:4};
 return(
 <div style={{borderTop:`1px solid ${C.border}`,paddingTop:10,marginTop:10}}>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Principal ($)</label><input className="fi" type="text" inputMode="decimal" value={portion.principal} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,principal:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Rate (%)</label><input className="fi" type="text" inputMode="decimal" value={portion.annualRate} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,annualRate:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Principal ($)</label><input className="fi" type="text" inputMode="decimal" value={portion.principal} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,principal:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Starting rate (%)</label><input className="fi" type="text" inputMode="decimal" value={portion.annualRate} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,annualRate:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 </div>
-<div style={{marginBottom:14}}><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Fixed until</label><input className="fi" type="date" value={portion.fixedUntil||''} onChange={e=>updatePortion(portion.id,p=>({...p,fixedUntil:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+<div><label style={lbl}>Fixed until</label><input className="fi" type="date" value={portion.fixedUntil||''} onChange={e=>updatePortion(portion.id,p=>({...p,fixedUntil:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Repayment per payment ($)</label><input className="fi" type="text" inputMode="decimal" placeholder={state?`${state.repayment.toFixed(2)} (${state.repaymentSource==="manual"?"calculated":state.repaymentSource})`:"auto"} value={portion.repaymentOverride??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,repaymentOverride:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+</div>
+<div style={{fontSize:10,color:C.t4,marginTop:-8,marginBottom:14}}>Leave blank to use the repayment detected from your linked account, or one calculated for the remaining term. Paid {freqInfo.adj.toLowerCase()}.</div>
 {AKAHU_ENABLED&&<div style={{marginTop:10,marginBottom:14}}>
 <label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Link to Akahu account (auto-updates balance)</label>
 <select className="fi" value={portion.akahuAccountId||''} onChange={e=>updatePortion(portion.id,p=>({...p,akahuAccountId:e.target.value}))} style={{padding:'8px 12px'}}>
@@ -1313,39 +1395,39 @@ return(
 {showRF&&(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:14,marginBottom:10}}>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Date of rate change</label><input className="fi" type="date" value={newRate.date||loanCfg.startDate} onChange={e=>{const d=parseDt(e.target.value),s=parseDt(loanCfg.startDate);const mo=Math.max(0,Math.round((d-s)/86400000/30.44));setNewRate(r=>({...r,date:e.target.value,month:mo}));}} style={{padding:"8px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>New rate (%)</label><input className="fi" type="text" inputMode="decimal" value={newRate.rate===0?"":newRate.rate} onFocus={e=>e.target.select()} onChange={e=>setNewRate(r=>({...r,rate:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Date of rate change</label><input className="fi" type="date" value={newRate.date} onChange={e=>setNewRate(r=>({...r,date:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>New rate (%)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 5.49" value={newRate.rate} onFocus={e=>e.target.select()} onChange={e=>setNewRate(r=>({...r,rate:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 </div>
-<GradBtn onClick={()=>{updatePortion(portion.id,p=>({...p,rateChanges:[...(p.rateChanges||[]),{...newRate,id:Date.now()}].sort((a,b)=>a.month-b.month)}));setShowRF(false);}}>Add Rate Change</GradBtn>
+<GradBtn onClick={()=>{if(!newRate.date||newRate.rate===''||!isFinite(Number(newRate.rate)))return;updatePortion(portion.id,p=>({...p,rateChanges:[...(p.rateChanges||[]),{id:Date.now(),date:newRate.date,rate:newRate.rate}].sort((a,b)=>mortgageEventDate(a,start)-mortgageEventDate(b,start))}));setNewRate({date:todayStr,rate:''});setShowRF(false);}}>Add Rate Change</GradBtn>
 </div>
 )}
 {rateChanges.length===0&&<div style={{fontSize:12,color:C.t5,fontStyle:"italic"}}>No rate changes — running at {Number(portion.annualRate)||0}% for full term.</div>}
-{rateChanges.map((rc,i)=>{const d=new Date(parseDt(loanCfg.startDate));d.setMonth(d.getMonth()+rc.month);return(
+{rateChanges.map(({rc,i,date})=>(
 <div key={rc.id||i} style={{display:"flex",alignItems:"center",justifyContent:"space-between",background:C.bg,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px 12px",marginBottom:6}}>
-<div><span style={{fontSize:12,fontWeight:600,color:C.amber}}>{rc.rate}% p.a.</span><span style={{fontSize:11,color:C.t4,marginLeft:8}}>from {MON_SHORT[d.getMonth()]} {d.getFullYear()}</span></div>
+<div><span style={{fontSize:12,fontWeight:600,color:C.amber}}>{Number(rc.rate)}% p.a.</span><span style={{fontSize:11,color:C.t4,marginLeft:8}}>from {fmtDay(date)}</span></div>
 <button onClick={()=>updatePortion(portion.id,p=>({...p,rateChanges:(p.rateChanges||[]).filter((_,j)=>j!==i)}))} style={{background:"none",border:"none",color:C.t4,cursor:"pointer",fontSize:16}}>×</button>
 </div>
-);})}
+))}
 </div>
 <div>
 <Row mb={10}><div style={{fontSize:12,fontWeight:700,color:C.t2}}>Lump Sum Payments</div><button onClick={()=>setShowLF(s=>!s)} className={`rb ${showLF?"on":""}`} style={showLF?{color:C.purple,borderColor:C.purple,background:"rgba(167,139,250,.15)"}:{}}>+ Add</button></Row>
 {showLF&&(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:14,marginBottom:10}}>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Date of payment</label><input className="fi" type="date" value={newLump.date||loanCfg.startDate} onChange={e=>{const d=parseDt(e.target.value),s=parseDt(loanCfg.startDate);const mo=Math.max(0,Math.round((d-s)/86400000/30.44));setNewLump(l=>({...l,date:e.target.value,month:mo}));}} style={{padding:"8px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Amount ($)</label><input className="fi" type="text" inputMode="decimal" value={newLump.amount===0?"":newLump.amount} onFocus={e=>e.target.select()} onChange={e=>setNewLump(l=>({...l,amount:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Date of payment</label><input className="fi" type="date" value={newLump.date} onChange={e=>setNewLump(l=>({...l,date:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Amount ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 10000" value={newLump.amount} onFocus={e=>e.target.select()} onChange={e=>setNewLump(l=>({...l,amount:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 </div>
-<div style={{marginBottom:10}}><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Note (optional)</label><input className="fi" placeholder="e.g. Tax refund" value={newLump.note} onChange={e=>setNewLump(l=>({...l,note:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<GradBtn onClick={()=>{updatePortion(portion.id,p=>({...p,lumpSums:[...(p.lumpSums||[]),{...newLump,id:Date.now()}]}));setShowLF(false);}}>Add Lump Sum</GradBtn>
+<div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input className="fi" placeholder="e.g. Tax refund" value={newLump.note} onChange={e=>setNewLump(l=>({...l,note:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<GradBtn onClick={()=>{if(!newLump.date||!(Number(newLump.amount)>0))return;updatePortion(portion.id,p=>({...p,lumpSums:[...(p.lumpSums||[]),{id:Date.now(),date:newLump.date,amount:newLump.amount,note:newLump.note}]}));setNewLump({date:todayStr,amount:'',note:''});setShowLF(false);}}>Add Lump Sum</GradBtn>
 </div>
 )}
 {lumpSums.length===0&&<div style={{fontSize:12,color:C.t5,fontStyle:"italic"}}>No lump sums recorded yet.</div>}
-{lumpSums.map((l,i)=>{const d=new Date(parseDt(loanCfg.startDate));d.setMonth(d.getMonth()+l.month);return(
+{lumpSums.map(({l,i,date})=>(
 <div key={l.id||i} style={{display:"flex",alignItems:"center",justifyContent:"space-between",background:C.bg,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px 12px",marginBottom:6}}>
-<div><Mono color={C.purple} size={12}>{fmt(l.amount)}</Mono><span style={{fontSize:11,color:C.t4,marginLeft:8}}>{MON_SHORT[d.getMonth()]} {d.getFullYear()}</span>{l.note&&<span style={{fontSize:11,color:C.t3,marginLeft:6}}>· {l.note}</span>}</div>
+<div><Mono color={C.purple} size={12}>{fmt(Number(l.amount)||0)}</Mono><span style={{fontSize:11,color:C.t4,marginLeft:8}}>{fmtDay(date)}</span>{l.note&&<span style={{fontSize:11,color:C.t3,marginLeft:6}}>· {l.note}</span>}</div>
 <button onClick={()=>updatePortion(portion.id,p=>({...p,lumpSums:(p.lumpSums||[]).filter((_,j)=>j!==i)}))} style={{background:"none",border:"none",color:C.t4,cursor:"pointer",fontSize:16}}>×</button>
 </div>
-);})}
+))}
 </div>
 </div>
 );
@@ -1360,160 +1442,137 @@ const[hoverIdx,setHoverIdx]=useState(null);
 const[showAddPortion,setShowAddPortion]=useState(false);
 const[newPortion,setNewPortion]=useState({label:'',principal:'',annualRate:'',fixedUntil:''});
 const[expandedPortionId,setExpandedPortionId]=useState(null);
+const[rateFormReq,setRateFormReq]=useState(null);
 function updatePortion(id,updater){setPortions(prev=>prev.map(p=>p.id===id?updater(p):p));}
-const portionStates=useMemo(()=>portions.map(p=>({id:p.id,state:portionTodayState(p,loanCfg)})),[portions,loanCfg]);
-const portionSchedules=useMemo(()=>portionStates.map(({id,state})=>({id,schedule:buildForwardSchedule(state),startBalance:state.balance})),[portionStates]);
+const freq=payFreq(loanCfg.paymentFrequency);const freqInfo=PAY_FREQS[freq];
+const portionStates=useMemo(()=>portions.map(p=>({id:p.id,state:portionTodayState(p,loanCfg,syncedTransactions)})),[portions,loanCfg,syncedTransactions]);
+const portionSchedules=useMemo(()=>portionStates.map(({id,state})=>({id,schedule:buildForwardSchedule(state),startBalance:state.balance,repayment:state.repayment})),[portionStates]);
 const combinedBalanceToday=useMemo(()=>portionSchedules.reduce((s,ps)=>s+ps.startBalance,0),[portionSchedules]);
 const totalPrincipal=portions.reduce((s,p)=>s+(Number(p.principal)||0),0);
-const{monthlyPmt:combinedMonthlyPmt,totalInterest:combinedTotalInterest,paidOffDate:paidOff,maxLen:maxScheduleLen}=useMemo(()=>aggregateSchedules(portionSchedules),[portionSchedules]);
+const{totalInterest:combinedTotalInterest,paidOffDate:paidOff,repayment:combinedRepayment,yearsLeft}=useMemo(()=>aggregateSchedules(portionSchedules),[portionSchedules]);
 // Interest paid to date: linked Debt Repayments since loan start minus principal repaid.
-// Falls back per portion to the schedule's interest for elapsed months when there is no
+// Falls back per portion to the engine's past-schedule interest up to today when there is no
 // linked account or the linked history starts more than 45 days after the loan start.
 const interestPaid=useMemo(()=>{
-const startKey=loanCfg.startDate;const loanStart=parseDt(startKey);
+const startKey=loanCfg.startDate;const loanStart=parseDt(startKey);const today=parseDt(todayStr);
 let total=0,est=false;
 portions.forEach(p=>{
 const st=portionStates.find(x=>x.id===p.id)?.state;if(!st)return;
 const principal=Number(p.principal)||0;
 const reps=p.akahuAccountId?syncedTransactions.filter(t=>t.account===p.akahuAccountId&&t.ledgerlyCategory==='Debt Repayment'&&t.date>=startKey):[];
 const earliest=reps.reduce((m,t)=>!m||t.date<m?t.date:m,null);
-const hasHistory=!!earliest&&(parseDt(earliest)-loanStart)/86400000<=45;
+const hasHistory=!!earliest&&(parseDt(earliest)-loanStart)/DAY_MS<=45;
 if(hasHistory){
 const paid=reps.reduce((s2,t)=>s2+Math.abs(t.amount),0);
 total+=Math.max(0,paid-(principal-st.balance));
 }else{
-const sched=buildSchedule(principal,Number(p.annualRate)||0,loanCfg.termYears,startKey,p.rateChanges||[],p.lumpSums||[]);
-total+=sched.slice(0,st.monthsElapsed).reduce((s2,m)=>s2+m.interest,0);
-if(st.monthsElapsed>0)est=true;
+const past=st.pastSchedule.filter(e=>e.date<=today);
+total+=past.reduce((s2,e)=>s2+e.interest,0);
+if(past.length)est=true;
 }
 });
 return{amount:Math.max(0,total),est};
-},[portions,portionStates,syncedTransactions,loanCfg.startDate,loanCfg.termYears]);
+},[portions,portionStates,syncedTransactions,loanCfg.startDate]);
 const interestPaidLabel=`${fmt(interestPaid.amount)} interest paid so far${interestPaid.est?" (est.)":""}`;
 const combinedLifeInterest=interestPaid.amount+combinedTotalInterest;
 const combinedTotalCost=totalPrincipal+combinedLifeInterest;
 const pDays=PERIODS.find(p=>p.key===displayPeriod).days;
-const periodPmt=combinedMonthlyPmt*(pDays/30.44);
+const periodPmt=repaymentPerPeriod(combinedRepayment,freq,displayPeriod);
 const pmtLabel=({weekly:"Weekly",fortnightly:"Fortnightly",monthly:"Monthly",yearly:"Yearly"})[displayPeriod]+" Payment";
-const[whatIf,setWhatIf]=useState({active:false,portionId:null,extraMonthly:0,lumpAtStart:0});
+const pmtSub=displayPeriod===freq?undefined:`${fmt(combinedRepayment)} ${freqInfo.adj.toLowerCase()}`;
+const[whatIf,setWhatIf]=useState({active:false,portionId:null,extraPerPayment:0,lumpAtStart:0});
 const whatIfPortionSchedule=useMemo(()=>{
 if(!whatIf.active||!whatIf.portionId)return[];
 const entry=portionStates.find(x=>x.id===whatIf.portionId);
 if(!entry)return[];
-return buildForwardSchedule(entry.state,whatIf.extraMonthly,whatIf.lumpAtStart);
+return buildForwardSchedule(entry.state,whatIf.extraPerPayment,whatIf.lumpAtStart);
 },[whatIf,portionStates]);
 const scActive=whatIf.active&&whatIf.portionId&&whatIfPortionSchedule.length>0;
-const scPortionSchedules=useMemo(()=>portions.map(p=>({
-id:p.id,
-schedule:scActive&&p.id===whatIf.portionId?whatIfPortionSchedule:(portionSchedules.find(ps=>ps.id===p.id)?.schedule||[])
-})),[portions,scActive,whatIf.portionId,whatIfPortionSchedule,portionSchedules]);
-const{monthlyPmt:scCombinedMonthlyPmt,totalInterest:scCombinedTotalInterest,paidOffDate:scPaidOff,maxLen:scMaxScheduleLen}=useMemo(()=>scActive?aggregateSchedules(scPortionSchedules):{monthlyPmt:0,totalInterest:0,paidOffDate:null,maxLen:0,balanceToday:0},[scActive,scPortionSchedules]);
-const scPeriodPmt=scCombinedMonthlyPmt*(pDays/30.44);
+const scPortionSchedules=useMemo(()=>portionSchedules.map(ps=>scActive&&ps.id===whatIf.portionId?{...ps,schedule:whatIfPortionSchedule,startBalance:Math.max(0,ps.startBalance),repayment:ps.repayment+(Number(whatIf.extraPerPayment)||0)}:ps),[portionSchedules,scActive,whatIf.portionId,whatIf.extraPerPayment,whatIfPortionSchedule]);
+const{totalInterest:scCombinedTotalInterest,paidOffDate:scPaidOff,repayment:scCombinedRepayment,yearsLeft:scYearsLeft}=useMemo(()=>scActive?aggregateSchedules(scPortionSchedules):{totalInterest:0,paidOffDate:null,repayment:0,yearsLeft:0},[scActive,scPortionSchedules]);
+const scPeriodPmt=repaymentPerPeriod(scCombinedRepayment,freq,displayPeriod);
 const scCombinedLifeInterest=interestPaid.amount+scCombinedTotalInterest;
 const scCombinedTotalCost=totalPrincipal+scCombinedLifeInterest;
-const scYearsLeft=scMaxScheduleLen/12;
+// Stress test: rates +1% at each portion's next refix.
+const[stressOn,setStressOn]=useState(false);
+const stressSchedules=useMemo(()=>{
+if(!stressOn)return null;
+return portionStates.map(({id,state})=>{const p=portions.find(x=>x.id===id);const sched=buildForwardSchedule(state,0,0,stressRateChanges(state,p&&p.fixedUntil));return{id,schedule:sched,startBalance:state.balance,repayment:state.repayment};});
+},[stressOn,portionStates,portions]);
+const stressAgg=useMemo(()=>stressSchedules?aggregateSchedules(stressSchedules):null,[stressSchedules]);
+const stressRepaymentChange=useMemo(()=>{
+if(!stressSchedules)return 0;
+// Change in the per-payment repayment once every portion has refixed.
+return stressSchedules.reduce((s,ps)=>{const refix=ps.schedule.find(e=>Math.abs(e.repayment-ps.repayment)>0.005);return s+(refix?refix.repayment-ps.repayment:0);},0);
+},[stressSchedules]);
 const[showRefi,setShowRefi]=useState(false);
 const[refi,setRefi]=useState({scope:'all',rate:'',termYears:'',costs:''});
 const refiComparison=useMemo(()=>{
 if(!showRefi)return null;
 const nr=Number(refi.rate),nt=Number(refi.termYears),nc=Number(refi.costs)||0;
 if(!nr||!nt)return null;
-function portionCurrentState(ps){
-if(!ps||!ps.schedule.length)return null;
-const idx=ps.schedule.findIndex(m=>new Date(m.date)>=parseDt(todayStr));
-const cur=idx>=0?ps.schedule[idx]:ps.schedule[ps.schedule.length-1];
-const monthsLeft=idx>=0?ps.schedule.length-idx:1;
-return{balance:cur.balance,rate:cur.rate,monthsLeft};
-}
-function theoreticalMonthly(bal,ratePct,monthsLeft){
-if(!bal||!ratePct||!monthsLeft)return 0;
-const mo=ratePct/100/12;
-if(mo<=0)return bal/monthsLeft;
-return bal*mo*Math.pow(1+mo,monthsLeft)/(Math.pow(1+mo,monthsLeft)-1);
-}
-let curBal=0,curM=0,curTotalInterest=0;
+let curBal=0,curPay=0,curTotalInterest=0;
 const scopedPortions=refi.scope==='all'?portions:portions.filter(p=>p.id===refi.scope);
 scopedPortions.forEach(p=>{
-const ps=portionSchedules.find(x=>x.id===p.id);
-const state=portionCurrentState(ps);
-if(!state)return;
-const pM=theoreticalMonthly(state.balance,state.rate,state.monthsLeft);
-curBal+=state.balance;curM+=pM;curTotalInterest+=pM*state.monthsLeft-state.balance;
+const ps=portionSchedules.find(x=>x.id===p.id);if(!ps||!ps.startBalance)return;
+curBal+=ps.startBalance;curPay+=ps.repayment;curTotalInterest+=ps.schedule.reduce((s2,e)=>s2+e.interest,0);
 });
 if(!curBal)return null;
-const nBal=curBal+nc,nN=nt*12;
-const nM=theoreticalMonthly(nBal,nr,nN);
-const nTotalInterest=nM*nN-nBal;
-const monthlySaving=curM-nM;
-return{currentBalance:curBal,currentMonthly:curM,refiMonthly:nM,monthlySaving,interestSaved:curTotalInterest-nTotalInterest,breakEven:monthlySaving>0?nc/monthlySaving:null};
-},[showRefi,refi,portions,portionSchedules]);
+const nBal=curBal+nc,nN=Math.round(nt*freqInfo.ppy);
+const nPay=annuityPayment(nBal,nr,freq,nN);
+const nTotalInterest=nPay*nN-nBal;
+const saving=curPay-nPay;
+return{currentBalance:curBal,currentPayment:curPay,refiPayment:nPay,saving,interestSaved:curTotalInterest-nTotalInterest,breakEvenMonths:saving>0?nc/saving*12/freqInfo.ppy:null};
+},[showRefi,refi,portions,portionSchedules,freq,freqInfo]);
 const W=400,H=260,LPAD=52,RPAD=8,PAD=LPAD;
-const combinedData=useMemo(()=>{
-if(!maxScheduleLen)return[];
-const numYears=Math.ceil(maxScheduleLen/12);
-return Array.from({length:numYears},(_,yi)=>{
-let balance=0,interest=0,principal=0,lump=0,year=null;
-portionSchedules.forEach(ps=>{
-const yearMonths=ps.schedule.slice(yi*12,(yi+1)*12);
-if(yearMonths.length){year=yearMonths[0].date.getFullYear();interest+=yearMonths.reduce((s,m)=>s+m.interest,0);principal+=yearMonths.reduce((s,m)=>s+m.principal,0);lump+=yearMonths.reduce((s,m)=>s+m.lump,0);}
-const lastMonthThisYear=ps.schedule[Math.min((yi+1)*12-1,ps.schedule.length-1)];
-balance+=lastMonthThisYear?lastMonthThisYear.balance:0;
-});
-const t0=parseDt(todayStr);
-const start=new Date(t0);start.setMonth(start.getMonth()+yi*12);
-const end=new Date(t0);end.setMonth(end.getMonth()+Math.min((yi+1)*12,maxScheduleLen)-1);
-return{year,balance,interest,principal,lump,start,end};
-});
-},[portionSchedules,maxScheduleLen]);
-const monthsElapsedGlobal=useMemo(()=>{const start=parseDt(loanCfg.startDate);const today=parseDt(todayStr);return Math.max(0,(today.getFullYear()-start.getFullYear())*12+(today.getMonth()-start.getMonth()));},[loanCfg]);
-const scCombinedData=useMemo(()=>{
-if(!scActive)return null;
-const numYears=Math.ceil(scMaxScheduleLen/12);
-return Array.from({length:numYears},(_,yi)=>{
-let balance=0,interest=0,principal=0,lump=0;
-scPortionSchedules.forEach(ps=>{
-const yearMonths=ps.schedule.slice(yi*12,(yi+1)*12);
-interest+=yearMonths.reduce((s,m)=>s+m.interest,0);
-principal+=yearMonths.reduce((s,m)=>s+m.principal,0);
-lump+=yearMonths.reduce((s,m)=>s+m.lump,0);
-const lastMonthThisYear=ps.schedule[Math.min((yi+1)*12-1,ps.schedule.length-1)];
-balance+=lastMonthThisYear?lastMonthThisYear.balance:0;
-});
-return{interest,principal,lump,balance};
-});
-},[scActive,scPortionSchedules,scMaxScheduleLen]);
-const maxStack=Math.max(...combinedData.map(d=>d.interest+d.principal+d.lump),1);
-// Monthly balance timeline: loan start → today (scheduled) → payoff (projected).
-// A point's balance is the balance on that date, before that date's payment.
 const todayDate=useMemo(()=>parseDt(todayStr),[]);
 const loanStartDate=useMemo(()=>parseDt(loanCfg.startDate),[loanCfg.startDate]);
 const addMonths=(d,n)=>{const x=new Date(d);x.setMonth(x.getMonth()+n);return x;};
+// Interest vs Principal: sum per-payment entries in 12-month blocks starting today.
+const sumBlocks=(psList,numYears)=>Array.from({length:numYears},(_,yi)=>{
+const start=addMonths(todayDate,yi*12),endEx=addMonths(todayDate,(yi+1)*12);
+let balance=0,interest=0,principal=0,lump=0;
+psList.forEach(ps=>{
+ps.schedule.forEach(e=>{if(e.date>=start&&e.date<endEx){interest+=e.interest;principal+=e.principal;lump+=e.lump;}});
+balance+=balanceAtDate(ps.schedule,ps.startBalance,new Date(endEx.getTime()-1));
+});
+const end=addMonths(start,11);
+return{year:start.getFullYear(),balance,interest,principal,lump,start,end};
+});
+const numYears=paidOff?Math.max(1,Math.ceil(((paidOff.getFullYear()-todayDate.getFullYear())*12+(paidOff.getMonth()-todayDate.getMonth())+1)/12)):0;
+const combinedData=useMemo(()=>sumBlocks(portionSchedules,numYears),[portionSchedules,numYears,todayDate]);
+const scCombinedData=useMemo(()=>scActive?sumBlocks(scPortionSchedules,numYears):null,[scActive,scPortionSchedules,numYears,todayDate]);
+const maxStack=Math.max(...combinedData.map(d=>d.interest+d.principal+d.lump),1);
+// Balance timeline: loan start → month-ends (scheduled) → today (live) → month-ends (projected) → payoff.
+const futureMonthEnds=(psList)=>{
+const last=psList.reduce((m,ps)=>{const l=ps.schedule[ps.schedule.length-1];return l&&(!m||l.date>m)?l.date:m;},null);
+const pts=[];if(!last)return pts;
+for(let i=0;i<12*MORTGAGE_CAP_YEARS+2;i++){
+const me=monthEnd(todayDate.getFullYear(),todayDate.getMonth()+i);if(me<=todayDate)continue;
+const d=me>last?last:me;
+pts.push({date:d,balance:psList.reduce((s,ps)=>s+balanceAtDate(ps.schedule,ps.startBalance,d),0),isPast:false,fi:pts.length+1});
+if(me>=last)break;
+}
+return pts;
+};
 const timeline=useMemo(()=>{
 const pts=[];
-const pastScheds=portions.map(p=>({principal:Number(p.principal)||0,sched:buildSchedule(Number(p.principal)||0,Number(p.annualRate)||0,loanCfg.termYears,loanCfg.startDate,p.rateChanges||[],p.lumpSums||[])}));
-for(let k=0;k<monthsElapsedGlobal;k++){
-const date=addMonths(loanStartDate,k);
-if(date>=todayDate)break;
-const balance=pastScheds.reduce((s,ps)=>s+(k===0?ps.principal:(ps.sched[k-1]?ps.sched[k-1].balance:0)),0);
-pts.push({date,balance,isPast:true});
+if(loanStartDate<todayDate){
+pts.push({date:loanStartDate,balance:totalPrincipal,isPast:true});
+for(let i=0;i<12*MORTGAGE_CAP_YEARS;i++){
+const me=monthEnd(loanStartDate.getFullYear(),loanStartDate.getMonth()+i);if(me>=todayDate)break;if(me<=loanStartDate)continue;
+pts.push({date:me,balance:portionStates.reduce((s,{id,state})=>s+balanceAtDate(state.pastSchedule,Number(portions.find(x=>x.id===id)?.principal)||0,me),0),isPast:true});
+}
 }
 pts.push({date:todayDate,balance:combinedBalanceToday,isPast:false,isToday:true,fi:0});
-for(let j=1;j<=maxScheduleLen;j++){
-const balance=portionSchedules.reduce((s,ps)=>s+(ps.schedule[j-1]?ps.schedule[j-1].balance:0),0);
-pts.push({date:addMonths(todayDate,j),balance,isPast:false,fi:j});
-}
-return pts;
-},[portions,loanCfg.termYears,loanCfg.startDate,loanStartDate,todayDate,monthsElapsedGlobal,combinedBalanceToday,portionSchedules,maxScheduleLen]);
+return pts.concat(futureMonthEnds(portionSchedules));
+},[portions,portionStates,portionSchedules,loanStartDate,todayDate,combinedBalanceToday,totalPrincipal]);
 const todayIdx=timeline.findIndex(d=>d.isToday);
-const scTimeline=useMemo(()=>{
-if(!scActive)return null;
-const pts=[{date:todayDate,balance:combinedBalanceToday}];
-for(let j=1;j<=scMaxScheduleLen;j++)pts.push({date:addMonths(todayDate,j),balance:scPortionSchedules.reduce((s,ps)=>s+(ps.schedule[j-1]?ps.schedule[j-1].balance:0),0)});
-return pts;
-},[scActive,scPortionSchedules,scMaxScheduleLen,todayDate,combinedBalanceToday]);
+const scTimeline=useMemo(()=>scActive?[{date:todayDate,balance:combinedBalanceToday,fi:0}].concat(futureMonthEnds(scPortionSchedules)):null,[scActive,scPortionSchedules,todayDate,combinedBalanceToday]);
+const stressTimeline=useMemo(()=>stressSchedules?[{date:todayDate,balance:combinedBalanceToday,fi:0}].concat(futureMonthEnds(stressSchedules)):null,[stressSchedules,todayDate,combinedBalanceToday]);
 // One date-based x scale for line, markers, hover and labels.
 const tMin=timeline.length?timeline[0].date.getTime():todayDate.getTime();
-const tMax=Math.max(timeline.length?timeline[timeline.length-1].date.getTime():0,scTimeline&&scTimeline.length?scTimeline[scTimeline.length-1].date.getTime():0,tMin+86400000);
+const tMax=Math.max(timeline.length?timeline[timeline.length-1].date.getTime():0,scTimeline&&scTimeline.length?scTimeline[scTimeline.length-1].date.getTime():0,stressTimeline&&stressTimeline.length?stressTimeline[stressTimeline.length-1].date.getTime():0,tMin+86400000);
 const xScale=d=>LPAD+(new Date(d).getTime()-tMin)/(tMax-tMin)*(W-LPAD-RPAD);
 const maxV=Math.max(totalPrincipal,...timeline.map(d=>d.balance),1);
 const yScale=v=>H-LPAD-Math.max(0,v)/maxV*(H-LPAD-RPAD*4);
@@ -1522,6 +1581,7 @@ const pastPath=todayIdx>0?toPath(timeline.slice(0,todayIdx+1)):null;
 const futurePath=todayIdx>=0?toPath(timeline.slice(todayIdx)):null;
 const balPath=toPath(timeline);
 const scenPath=scTimeline?toPath(scTimeline):null;
+const stressPath=stressTimeline?toPath(stressTimeline):null;
 const balanceAt=date=>{
 const t=new Date(date).getTime();
 if(!timeline.length)return 0;
@@ -1574,23 +1634,23 @@ return(
 <Label color={C.t3} mb={2}>Mortgage Tracker</Label>
 <Mono color={C.t1} size={22}>{fmt(combinedBalanceToday)}</Mono>
 <div style={{fontSize:11,color:C.t3,marginTop:2}}>Original loan: <span style={{color:C.t2,fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em"}}>{fmt(totalPrincipal)}</span></div>
-<div style={{fontSize:12,color:C.t3,marginTop:2}}>{loanCfg.termYears} yr · from {loanCfg.startDate}</div>
+<div style={{fontSize:12,color:C.t3,marginTop:2}}>{loanCfg.termYears} yr · {freqInfo.adj.toLowerCase()} · from {loanCfg.startDate}</div>
 </div>
 <Btn onClick={()=>{setLoanCfgD(loanCfg);setShowSetup(s=>!s);}} bg={showSetup?"rgba(110,231,183,.15)":C.border} border={showSetup?C.green:C.t5} color={showSetup?C.green:C.t2}><span style={{display:'flex',alignItems:'center',gap:5}}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Setup</span></Btn>
 </Row>
 <div className="hscroll" style={{gap:10}}>
 {(scActive?[
-{label:pmtLabel,val:fmt(scPeriodPmt),color:C.purple,diff:`+${fmt(scPeriodPmt-periodPmt)} extra/${displayPeriod}`},
-{label:"Total Interest",val:fmt(scCombinedTotalInterest),color:C.purple,diff:`save ${fmt(combinedTotalInterest-scCombinedTotalInterest)}`},
+{label:pmtLabel,val:fmt(scPeriodPmt),color:C.purple,diff:`+${fmt(scPeriodPmt-periodPmt)} extra/${PWORD[displayPeriod]||displayPeriod}`},
+{label:"Interest remaining",val:fmt(scCombinedTotalInterest),color:C.purple,diff:`save ${fmt(combinedTotalInterest-scCombinedTotalInterest)}`},
 {label:"Total Cost",val:fmt(scCombinedTotalCost),color:C.purple,diff:`save ${fmt(combinedTotalCost-scCombinedTotalCost)}`,sub:interestPaidLabel},
-{label:"Paid Off",val:scPaidOff?`${MON_SHORT[scPaidOff.getMonth()]} ${scPaidOff.getFullYear()}`:"—",color:C.purple,diff:`${fmtN((maxScheduleLen-scMaxScheduleLen)/12)} yrs earlier`},
-{label:"Years Left",val:`${fmtN(scYearsLeft)} yrs`,color:C.purple,diff:`save ${fmtN(maxScheduleLen/12-scYearsLeft)} yrs`},
+{label:"Paid Off",val:scPaidOff?`${MON_SHORT[scPaidOff.getMonth()]} ${scPaidOff.getFullYear()}`:"—",color:C.purple,diff:`${(yearsLeft-scYearsLeft).toFixed(1)} yrs earlier`},
+{label:"Years Left",val:`${scYearsLeft.toFixed(1)} yrs`,color:C.purple,diff:`save ${(yearsLeft-scYearsLeft).toFixed(1)} yrs`},
 ]:[
-{label:pmtLabel,val:fmt(periodPmt),color:C.t1},
-{label:"Total Interest",val:fmt(combinedTotalInterest),color:C.red},
+{label:pmtLabel,val:fmt(periodPmt),color:C.t1,sub:pmtSub},
+{label:"Interest remaining",val:fmt(combinedTotalInterest),color:C.red},
 {label:"Total Cost",val:fmt(combinedTotalCost),color:C.amber,sub:interestPaidLabel},
 {label:"Paid Off",val:paidOff?`${MON_SHORT[paidOff.getMonth()]} ${paidOff.getFullYear()}`:"—",color:C.green},
-{label:"Years Left",val:`${fmtN(maxScheduleLen/12)} yrs`,color:C.cyan},
+{label:"Years Left",val:`${yearsLeft.toFixed(1)} yrs`,color:C.cyan},
 ]).map(s=>(
 <div key={s.label} style={{background:scActive?"rgba(167,139,250,.07)":"rgba(255,255,255,.03)",border:`1px solid ${scActive?"rgba(167,139,250,.3)":C.border}`,borderRadius:10,padding:"10px 14px",minWidth:130,flexShrink:0}}>
 <div style={{fontSize:10,color:C.t4,marginBottom:4,textTransform:"uppercase",letterSpacing:".06em"}}>{s.label}</div>
@@ -1607,7 +1667,10 @@ return(
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Start Date</label><input className="fi" type="date" value={loanCfgD.startDate} onChange={e=>setLoanCfgD(d=>({...d,startDate:e.target.value}))} style={{padding:"9px 12px"}}/></div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Term (years)</label><input className="fi" type="text" inputMode="decimal" value={loanCfgD.termYears} onFocus={e=>e.target.select()} onChange={e=>setLoanCfgD(d=>({...d,termYears:e.target.value}))} style={{padding:"9px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Repayments</label><select className="fi" value={payFreq(loanCfgD.paymentFrequency)} onChange={e=>setLoanCfgD(d=>({...d,paymentFrequency:e.target.value}))} style={{padding:"9px 12px"}}><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option></select></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>At each refix</label><select className="fi" value={loanCfgD.atRefix==="keepRepayment"?"keepRepayment":"keepEndDate"} onChange={e=>setLoanCfgD(d=>({...d,atRefix:e.target.value}))} style={{padding:"9px 12px"}}><option value="keepEndDate">Keep end date</option><option value="keepRepayment">Keep repayment</option></select></div>
 </div>
+<div style={{fontSize:10,color:C.t4,marginBottom:12,lineHeight:1.5}}>Keep end date: the bank recalculates your repayment at each rate change so the loan still finishes by its original end date. Keep repayment: the repayment stays the same and the term moves.</div>
 <GradBtn onClick={()=>{setLoanCfg({...loanCfgD,termYears:Number(loanCfgD.termYears)||0});setShowSetup(false);}}>Apply Changes</GradBtn>
 </div>
 )}
@@ -1624,7 +1687,22 @@ return(
 ))}
 <button onClick={()=>setWhatIf(w=>({...w,active:!w.active,portionId:w.portionId||portions[0]?.id||null}))} className={`rb ${whatIf.active?"on":""}`} style={{marginLeft:"auto",color:whatIf.active?C.purple:undefined,borderColor:whatIf.active?C.purple:undefined,background:whatIf.active?"rgba(167,139,250,.15)":undefined}}>{whatIf.active?"✓ ":""}What-if</button>
 <button onClick={()=>setShowRefi(v=>!v)} className={`rb ${showRefi?"oo":""}`}>{showRefi?"✓ ":""}Refinance</button>
+<button onClick={()=>setStressOn(v=>!v)} className="rb" style={stressOn?{color:C.red,borderColor:C.red,background:"rgba(251,113,133,.12)"}:{}}>{stressOn?"✓ ":""}Rates +1% at next refix</button>
 </div>
+{stressOn&&stressAgg&&(
+<div style={{background:"rgba(251,113,133,.06)",border:`1px solid rgba(251,113,133,.3)`,borderRadius:12,padding:14,marginBottom:14}}>
+<div style={{fontSize:12,fontWeight:700,color:C.red,marginBottom:10}}>Stress test: rates +1% at next refix</div>
+<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+{[{label:"Extra interest",val:`+${fmt(Math.max(0,stressAgg.totalInterest-combinedTotalInterest))}`,color:C.red},
+{label:`Repayment change`,val:Math.abs(stressRepaymentChange)<0.005?"No change":`+${fmt(stressRepaymentChange)}/${freqInfo.noun}`,color:Math.abs(stressRepaymentChange)<0.005?C.t2:C.red},
+{label:"Paid off",val:stressAgg.paidOffDate?`${MON_SHORT[stressAgg.paidOffDate.getMonth()]} ${stressAgg.paidOffDate.getFullYear()}`:"—",color:C.t2},
+{label:"Years left",val:`${stressAgg.yearsLeft.toFixed(1)} yrs`,color:C.t2}].map(x=>(
+<div key={x.label} style={{background:C.bg,borderRadius:8,padding:"8px 10px"}}><div style={{fontSize:10,color:C.t3,marginBottom:3}}>{x.label}</div><Mono color={x.color} size={13}>{x.val}</Mono></div>
+))}
+</div>
+<div style={{fontSize:10,color:C.t4,marginTop:8,lineHeight:1.5}}>Each portion's rate goes up 1% from its next entered rate change, else its fixed-until date, else its next payment. {loanCfg.atRefix==="keepRepayment"?"Keep repayment: the term stretches instead.":"Keep end date: repayments rise to finish on time."}</div>
+</div>
+)}
 {whatIf.active&&(
 <div style={{background:"rgba(167,139,250,.07)",border:`1px solid rgba(167,139,250,.2)`,borderRadius:12,padding:14,marginBottom:14}}>
 <div style={{fontSize:12,fontWeight:700,color:C.purple,marginBottom:10}}>What-if Scenario</div>
@@ -1635,7 +1713,7 @@ return(
 </select>
 </div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Extra monthly ($)</label><input className="fi" type="text" inputMode="decimal" value={whatIf.extraMonthly===0?"":whatIf.extraMonthly} onFocus={e=>e.target.select()} onChange={e=>setWhatIf(w=>({...w,extraMonthly:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Extra per payment ($)</label><input className="fi" type="text" inputMode="decimal" value={whatIf.extraPerPayment===0?"":whatIf.extraPerPayment} onFocus={e=>e.target.select()} onChange={e=>setWhatIf(w=>({...w,extraPerPayment:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Lump sum now ($)</label><input className="fi" type="text" inputMode="decimal" value={whatIf.lumpAtStart===0?"":whatIf.lumpAtStart} onFocus={e=>e.target.select()} onChange={e=>setWhatIf(w=>({...w,lumpAtStart:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <div style={{fontSize:10,color:C.t5,marginTop:8,fontStyle:'italic'}}>Extra payments apply to this portion only — pick whichever one you'd actually direct the money to.</div>
@@ -1659,11 +1737,11 @@ return(
 {refiComparison&&<>
 <div style={{fontSize:11,color:C.t3,marginBottom:8}}>Current balance being refinanced: <Mono color={C.t2} size={11}>{fmt(refiComparison.currentBalance)}</Mono></div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:10}}>
-{[{label:"Current monthly",val:fmt(refiComparison.currentMonthly),color:C.t2},{label:"New monthly",val:fmt(refiComparison.refiMonthly),color:refiComparison.refiMonthly<refiComparison.currentMonthly?C.green:C.red},{label:"Monthly saving",val:(refiComparison.monthlySaving>=0?"+":"")+fmt(refiComparison.monthlySaving),color:refiComparison.monthlySaving>=0?C.green:C.red},{label:"Interest saved",val:(refiComparison.interestSaved>=0?"+":"-")+fmtS(Math.abs(refiComparison.interestSaved)),color:refiComparison.interestSaved>=0?C.green:C.red}].map(s=>(
+{[{label:`Current ${freqInfo.adj.toLowerCase()}`,val:fmt(refiComparison.currentPayment),color:C.t2},{label:`New ${freqInfo.adj.toLowerCase()}`,val:fmt(refiComparison.refiPayment),color:refiComparison.refiPayment<refiComparison.currentPayment?C.green:C.red},{label:`Saving per ${freqInfo.noun}`,val:(refiComparison.saving>=0?"+":"−")+fmt(Math.abs(refiComparison.saving)),color:refiComparison.saving>=0?C.green:C.red},{label:"Interest saved",val:(refiComparison.interestSaved>=0?"+":"-")+fmtS(Math.abs(refiComparison.interestSaved)),color:refiComparison.interestSaved>=0?C.green:C.red}].map(s=>(
 <div key={s.label} style={{background:C.bg,borderRadius:8,padding:"8px 10px"}}><div style={{fontSize:10,color:C.t3,marginBottom:3}}>{s.label}</div><Mono color={s.color} size={13}>{s.val}</Mono></div>
 ))}
 </div>
-{refiComparison.breakEven!=null&&<div style={{fontSize:12,color:C.t2}}>💡 Break-even in <strong>{Math.ceil(refiComparison.breakEven)} months</strong></div>}
+{refiComparison.breakEvenMonths!=null&&<div style={{fontSize:12,color:C.t2}}>💡 Break-even in <strong>{Math.ceil(refiComparison.breakEvenMonths)} months</strong></div>}
 </>}
 </div>
 )}
@@ -1678,8 +1756,9 @@ else{if(!combinedData.length)return;const idx=Math.floor((mx-LPAD)/(barW+1));set
 {pastPath&&<path d={pastPath} fill="none" stroke={C.green} strokeWidth={2} strokeOpacity={.5} strokeLinejoin="round"/>}
 {futurePath&&<path d={futurePath} fill="none" stroke={C.green} strokeWidth={2} strokeLinejoin="round"/>}
 {scenPath&&<path d={scenPath} fill="none" stroke={C.purple} strokeWidth={2} strokeDasharray="5 3"/>}
-{portions.flatMap(p=>(p.rateChanges||[]).map(rc=>rc.month)).filter((m,i,arr)=>arr.indexOf(m)===i).map(month=>{const d=addMonths(loanStartDate,month);const t=d.getTime();if(t<tMin||t>tMax)return null;const x=xScale(d);return <line key={`rc${month}`} x1={x} y1={RPAD*2} x2={x} y2={H-LPAD} stroke={C.amber} strokeWidth={1} strokeDasharray="3 2" opacity={.7}/>;})}
-{portions.flatMap(p=>(p.lumpSums||[]).map(l=>({...l,pid:p.id}))).map((l,i)=>{const d=addMonths(loanStartDate,l.month);const t=d.getTime();if(t<tMin||t>tMax)return null;return <circle key={`ls${i}`} cx={xScale(d)} cy={yScale(balanceAt(d))} r={4} fill={C.purple} stroke={C.bg} strokeWidth={1.5}/>;})}
+{stressPath&&<path d={stressPath} fill="none" stroke={C.red} strokeWidth={1.75} strokeDasharray="4 3" opacity={.9}/>}
+{[...new Set(portionStates.flatMap(({state})=>state.rateChanges.map(rc=>rc.date.getTime())))].map(t=>{if(t<tMin||t>tMax)return null;const x=xScale(t);return <line key={`rc${t}`} x1={x} y1={RPAD*2} x2={x} y2={H-LPAD} stroke={C.amber} strokeWidth={1} strokeDasharray="3 2" opacity={.7}/>;})}
+{portionStates.flatMap(({state})=>state.lumpSums).map((l,i)=>{const t=l.date.getTime();if(t<tMin||t>tMax)return null;return <circle key={`ls${i}`} cx={xScale(l.date)} cy={yScale(balanceAt(l.date))} r={4} fill={C.purple} stroke={C.bg} strokeWidth={1.5}/>;})}
 {[0,.25,.5,.75,1].map(f=><text key={f} x={LPAD-4} y={yScale(totalPrincipal*f)+4} fill={C.t5} fontSize={9} textAnchor="end">{fmtS(totalPrincipal*f)}</text>)}
 {todayPt&&<g pointerEvents="none">
 <line x1={todayPt.x} y1={todayPt.y} x2={todayPt.x} y2={H-LPAD} stroke={C.green} strokeWidth={1} strokeDasharray="2 3" opacity={.6}/>
@@ -1722,10 +1801,10 @@ return(
 {hoverBar&&<line x1={barX(hoverIdx)+barW/2} y1={RPAD*2} x2={barX(hoverIdx)+barW/2} y2={H-LPAD} stroke={C.t4} strokeWidth={1} strokeDasharray="2 2"/>}
 </svg>
 </div>
-{hoverPt&&(()=>{const sc=scTimeline&&hoverPt.fi!=null?scTimeline[hoverPt.fi]:null;return(
+{hoverPt&&(()=>{const sc=scTimeline&&hoverPt.fi!=null?scTimeline[hoverPt.fi]:null;const st=stressTimeline&&hoverPt.fi!=null?stressTimeline[hoverPt.fi]:null;return(
 <div style={{background:C.border,border:`1px solid ${C.t5}`,borderRadius:10,padding:"10px 14px",marginTop:8,display:"flex",gap:16,flexWrap:"wrap"}}>
 <div style={{fontSize:12,fontWeight:700,color:C.t1,minWidth:"100%"}}>{MON_SHORT[hoverPt.date.getMonth()]} {hoverPt.date.getFullYear()} <span style={{fontSize:10,fontWeight:600,color:C.t3}}>· {hoverPt.isToday?"today":hoverPt.isPast?"scheduled":"projected"}</span></div>
-{[{l:"Balance",v:fmt(hoverPt.balance),c:C.green},...(sc?[{l:"Sc. balance",v:fmt(sc.balance),c:C.purple}]:[])].map(s=>(
+{[{l:"Balance",v:fmt(hoverPt.balance),c:C.green},...(sc?[{l:"Sc. balance",v:fmt(sc.balance),c:C.purple}]:[]),...(st?[{l:"+1% balance",v:fmt(st.balance),c:C.red}]:[])].map(s=>(
 <div key={s.l}><div style={{fontSize:10,color:C.t3}}>{s.l}</div><Mono color={s.c} size={12}>{s.v}</Mono></div>
 ))}
 </div>);})()}
@@ -1738,7 +1817,7 @@ return(
 </div>
 )}
 <div style={{display:"flex",gap:12,marginTop:10,flexWrap:"wrap",fontSize:10,color:C.t3}}>
-{chartView==="balance"&&<><div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:16,height:2,background:C.green,display:"inline-block",borderRadius:1}}/>Balance</div>{whatIf.active&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:16,height:2,background:C.purple,display:"inline-block",borderRadius:1}}/>Scenario</div>}<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:8,height:8,background:C.amber,display:"inline-block",borderRadius:"50%"}}/>Rate change</div><div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:8,height:8,background:C.purple,display:"inline-block",borderRadius:"50%"}}/>Lump sum</div></>}
+{chartView==="balance"&&<><div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:16,height:2,background:C.green,display:"inline-block",borderRadius:1}}/>Balance</div>{whatIf.active&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:16,height:2,background:C.purple,display:"inline-block",borderRadius:1}}/>Scenario</div>}{stressOn&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:16,height:0,borderTop:`2px dashed ${C.red}`,display:"inline-block"}}/>Rates +1%</div>}<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:8,height:8,background:C.amber,display:"inline-block",borderRadius:"50%"}}/>Rate change</div><div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:8,height:8,background:C.purple,display:"inline-block",borderRadius:"50%"}}/>Lump sum</div></>}
 {chartView==="split"&&<>
 <div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:10,height:10,background:C.red,display:"inline-block",borderRadius:2}}/>Interest</div>
 <div style={{display:"flex",alignItems:"center",gap:5}}><span style={{width:10,height:10,background:C.green,display:"inline-block",borderRadius:2}}/>Principal</div>
@@ -1780,18 +1859,21 @@ return(
 {portions.length===0&&<div style={{fontSize:12,color:C.t5,fontStyle:"italic"}}>No portions yet — add one to start tracking your mortgage.</div>}
 {portions.map(p=>{
 const bal=portionSchedules.find(x=>x.id===p.id)?.startBalance??(Number(p.principal)||0);
+const pst=portionStates.find(x=>x.id===p.id)?.state;
 const expanded=expandedPortionId===p.id;
+const ended=fixedTermEnded(p,loanCfg);
 return(
 <div key={p.id} style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:14,marginBottom:10}}>
+{ended&&<button onClick={()=>{setExpandedPortionId(p.id);setRateFormReq({id:p.id,date:p.fixedUntil,n:Date.now()});}} style={{width:"100%",textAlign:"left",display:"flex",alignItems:"center",gap:8,background:"rgba(251,191,36,.1)",border:`1px solid rgba(251,191,36,.35)`,borderRadius:8,padding:"8px 10px",marginBottom:10,cursor:"pointer",color:C.amber,fontSize:12,fontWeight:600,fontFamily:F.sans}}><span>⚠️</span><span>Fixed term ended. Enter your new rate</span><span style={{marginLeft:"auto",fontSize:11,color:C.t3,fontWeight:400}}>ended {p.fixedUntil} ›</span></button>}
 <Row mb={expanded?10:0}>
-<div><div style={{fontSize:13,fontWeight:700,color:C.t1}}>{p.label}</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>{fmt(Number(p.principal)||0)} @ {Number(p.annualRate)||0}%{p.fixedUntil?` · fixed until ${p.fixedUntil}`:''}{p.akahuAccountId&&<span style={{fontSize:10,color:C.cyan,marginLeft:6}}>Live · {akahuBalances.find(a=>a.id===p.akahuAccountId)?.name||''}</span>}</div></div>
+<div><div style={{fontSize:13,fontWeight:700,color:C.t1}}>{p.label}</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>{fmt(Number(p.principal)||0)} @ {Number(p.annualRate)||0}%{p.fixedUntil?` · fixed until ${p.fixedUntil}`:''}{p.akahuAccountId&&<span style={{fontSize:10,color:C.cyan,marginLeft:6}}>Live · {akahuBalances.find(a=>a.id===p.akahuAccountId)?.name||''}</span>}</div>{pst&&pst.repayment>0&&<div style={{fontSize:11,color:C.t3,marginTop:2}}>{fmt(pst.repayment)} {freqInfo.adj.toLowerCase()} <span style={{fontSize:10,color:pst.repaymentSource==="detected"?C.cyan:pst.repaymentSource==="manual"?C.purple:C.t4,border:`1px solid currentColor`,borderRadius:6,padding:"0 5px",marginLeft:4}}>{pst.repaymentSource}</span></div>}</div>
 <div style={{display:'flex',gap:6,alignItems:'center'}}>
 <Mono color={C.green} size={13}>{fmt(bal)}</Mono>
-<button onClick={()=>setExpandedPortionId(expanded?null:p.id)} className="rb">{expanded?'Close':'Manage'}</button>
+<button onClick={()=>{setExpandedPortionId(expanded?null:p.id);setRateFormReq(null);}} className="rb">{expanded?'Close':'Manage'}</button>
 <button onClick={()=>setPortions(prev=>prev.filter(x=>x.id!==p.id))} style={{background:'none',border:'none',color:C.t5,cursor:'pointer',fontSize:16}}>×</button>
 </div>
 </Row>
-{expanded&&<PortionDetail portion={p} loanCfg={loanCfg} updatePortion={updatePortion} akahuBalances={akahuBalances}/>}
+{expanded&&<PortionDetail portion={p} loanCfg={loanCfg} updatePortion={updatePortion} akahuBalances={akahuBalances} state={pst} rateFormRequest={rateFormReq&&rateFormReq.id===p.id?rateFormReq:null}/>}
 </div>
 );
 })}
@@ -2947,7 +3029,7 @@ const[form,setForm]=useState({type:"expense",label:"",category:EXPENSE_CATS[0],a
 const[mortgageCfg,setMortgageCfg]=useState(()=>loadLS('ft_mortgageCfg',DEFAULT_MORT));
 const[mortgageRateChanges,setMortgageRateChanges]=useState(()=>loadLS('ft_mortgageRateChanges',[]));
 const[mortgageLumpSums,setMortgageLumpSums]=useState(()=>loadLS('ft_mortgageLumpSums',[]));
-const[mortgageLoanCfg,setMortgageLoanCfg]=useState(()=>loadLS('ft_mortgageLoanCfg',DEFAULT_LOAN_CFG));
+const[mortgageLoanCfg,setMortgageLoanCfg]=useState(()=>({...DEFAULT_LOAN_CFG,...loadLS('ft_mortgageLoanCfg',{})}));
 const[mortgagePortions,setMortgagePortions]=useState(()=>loadLS('ft_mortgagePortions',[]));
 const[assets,setAssets]=useState(()=>loadLS('ft_assets',[{id:1,label:"Home Value",value:650000},{id:2,label:"KiwiSaver",value:42000},{id:3,label:"Savings",value:15000},{id:4,label:"Investments",value:8000}]));
 const[liabilities,setLiabilities]=useState(()=>loadLS('ft_liabilities',[{id:1,label:"Mortgage",value:500000},{id:2,label:"Car Loan",value:12000}]));
@@ -3067,6 +3149,15 @@ if(localStorage.getItem('ft_migration_unlinkmortgage'))return;
 localStorage.setItem('ft_migration_unlinkmortgage','1');
 setLiabilities(prev=>prev.map(l=>{if(!l.linkMortgage)return l;const{linkMortgage,...rest}=l;return rest;}));
 },[]);
+// Rate changes and lump sums used month offsets from loan start; store them as dates instead.
+useEffect(()=>{
+if(localStorage.getItem('ft_migration_mortgagedates'))return;
+localStorage.setItem('ft_migration_mortgagedates','1');
+const legacyStart=mortgagePortions.length===0&&mortgageCfg.principal&&mortgageCfg.startDate?mortgageCfg.startDate:null;
+const start=parseDt(legacyStart||mortgageLoanCfg.startDate||DEFAULT_LOAN_CFG.startDate);
+const toDated=ev=>{if(!ev||ev.date)return ev;const{month,...rest}=ev;return{...rest,date:dateKey(mortgageEventDate({month},start))};};
+setMortgagePortions(prev=>prev.map(p=>({...p,rateChanges:(p.rateChanges||[]).map(toDated),lumpSums:(p.lumpSums||[]).map(toDated)})));
+},[]);
 
 async function handleSync(){
 if(!AKAHU_ENABLED)return;
@@ -3184,7 +3275,7 @@ const displaySavingsRate=actualsMode&&hasActualData?actualSavingsRate:savingsRat
 const displayFreedomRate=actualsMode&&hasActualData?actualFreedomRate:freedomRate;
 const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mortgagePortions,mortgageLoanCfg),[syncedTransactions,mortgagePortions,mortgageLoanCfg]);
 const actualHomeEquity=useMemo(()=>{const start=dateKey(getPeriodStart(displayPeriod));return repaymentSplits.filter(r=>r.date>=start&&r.date<=todayStr).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,displayPeriod]);
-const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg);if(!st.balance||!st.scheduledPayment)return s;return s+Math.max(0,periodAmt({amount:st.scheduledPayment,recur:"Monthly"},pDays)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,pDays]);
+const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
 const homeEquityBase=actualsMode&&hasActualData?actualIncome:totalIncome;
 const displayHomeEquityRate=homeEquityBase>0?displayHomeEquity/homeEquityBase*100:0;
