@@ -1845,8 +1845,8 @@ function updatePortion(id,updater){setPortions(prev=>prev.map(p=>p.id===id?updat
 const freq=payFreq(loanCfg.paymentFrequency);const freqInfo=PAY_FREQS[freq];
 const portionStates=useMemo(()=>portions.map(p=>({id:p.id,state:portionTodayState(p,loanCfg,syncedTransactions,akahuBalances)})),[portions,loanCfg,syncedTransactions,akahuBalances]);
 // Carded rates for the refix planner (shared across portions).
-const[carded,setCarded]=useState(()=>loadLS('ft_carddedRates',{rates:{},enteredAt:null}));
-useEffect(()=>{localStorage.setItem('ft_carddedRates',JSON.stringify(carded));},[carded]);
+const[carded,setCarded]=useState(()=>loadLS('ft_cardedRates',{rates:{},enteredAt:null}));
+useEffect(()=>{localStorage.setItem('ft_cardedRates',JSON.stringify(carded));},[carded]);
 const setCardedRate=(k,v)=>setCarded(c=>({rates:{...c.rates,[k]:v},enteredAt:new Date().toISOString()}));
 // Split a portion into several at a refix: each copy keeps the history scaled to its share.
 function splitPortion(id,parts){
@@ -3651,7 +3651,6 @@ useEffect(()=>{if(localStorage.getItem('ft_migration_interestcredit'))return;loc
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Food'||t.ledgerlyCategory==='Food & Drink'?{...t,ledgerlyCategory:'Groceries'}:t));},[]);
 useEffect(()=>{setEntries(prev=>prev.map(e=>e.category==='Food'?{...e,category:'Groceries'}:e));},[]);
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Dining Out'?{...t,ledgerlyCategory:'Eating & Drinking Out'}:t));setEntries(prev=>prev.map(e=>e.category==='Dining Out'?{...e,category:'Eating & Drinking Out'}:e));},[]);
-useEffect(()=>{const ID_MAP={'acc_cmp10amt5000002jy6g9lbdzw':'acc_cmp6ij34i002i02jp6ym1f040','acc_cmp10amtq000102jyg87s1g5v':'acc_cmp6ij356002o02jpfo8jee7t','acc_cmp10amut000202jy57yv6lxu':'acc_cmp6ij34p002k02jp28m57k9k','acc_cmp10amvb000302jyeonj9pi4':'acc_cmp6ij35b002q02jp3a0qgbs3','acc_cmp10amvd000402jyhyhsb873':'acc_cmp6ij34y002m02jpa4g4expy'};setSyncedTransactions(prev=>prev.map(t=>ID_MAP[t.account]?{...t,account:ID_MAP[t.account]}:t));},[]);
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_debtrepay'))return;
 const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId).map(l=>l.akahuAccountId));
@@ -3845,8 +3844,11 @@ if(!actualsMode||actualsOffset!==0||!['weekly','fortnightly','monthly'].includes
 const today0=parseDt(todayStr);
 const d=Math.round((today0-periodRange.start)/86400000)+1;
 const past=[];
+// Only periods that start on or after the earliest stored transaction (partial periods would understate "usual").
+const earliestTx=syncedTransactions.length?syncedTransactions.reduce((a,t)=>t.date<a?t.date:a,syncedTransactions[0].date):null;
 for(let k=1;k<=3;k++){
 const r=getPeriodRange(displayPeriod,-k);
+if(!earliestTx||dateKey(r.start)<earliestTx)continue;
 const txs=getTransactionsForPeriod(syncedTransactions,r);
 if(!txs.length)continue;
 const cut=new Date(r.start);cut.setDate(cut.getDate()+d-1);const cutKey=dateKey(cut);
