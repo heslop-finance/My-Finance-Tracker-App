@@ -455,6 +455,63 @@ const thisYear=parseDt(todayStr).getFullYear();
 return{...base,result,sens,needNow,freedomYear:result.reached?thisYear+result.years:null,coast:coastFI(p,cfgNum(freedomMapCfg.targetAge,0))};
 }
 
+// ── RATES FOR ANY DATE RANGE (same filters as the Overview in Actuals mode) ──
+function ratesForRange({start,end},{transactions=[],kiwisaverCfg=null,repaymentSplits=[]}={}){
+const sk=dateKey(start),ek=dateKey(end);
+const txs=transactions.filter(t=>t.date>=sk&&t.date<=ek);
+const sum=f=>txs.filter(f).reduce((s,t)=>s+Math.abs(t.amount),0);
+const income=sum(t=>t.ledgerlyType==='income');
+const kiwisaver=ksForPeriod(kiwisaverCfg,{actuals:true,txs}).total;
+const trueExpenses=sum(isTrueExpTx);
+const savings=sum(t=>(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))&&!INVEST_CATS.has(t.ledgerlyCategory));
+const investments=sum(t=>INVEST_CATS.has(t.ledgerlyCategory));
+const homeEquity=repaymentSplits.filter(r=>r.date>=sk&&r.date<=ek).reduce((s,r)=>s+r.principal,0);
+const pct=(n,d)=>d>0?n/d*100:null;
+return{start,end,txCount:txs.length,income,kiwisaver,trueExpenses,savings,investments,homeEquity,
+savingsRate:income>0?Math.min(100,savings/income*100):null,
+freedomRate:income+kiwisaver>0?Math.min(100,(investments+kiwisaver)/(income+kiwisaver)*100):null,
+homeEquityRate:pct(homeEquity,income),
+expenseRatio:pct(trueExpenses,income)};
+}
+// Calendar month m of year y (month may be out of range; Date normalises). Ends today if in progress.
+function monthRange(y,m){
+const start=new Date(y,m,1),fullEnd=new Date(y,m+1,0);
+const t=parseDt(todayStr);
+return{start,end:fullEnd>t?t:fullEnd,fullEnd,inProgress:fullEnd>t};
+}
+const monthKeyOf=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}`;
+const MON_LONG=["January","February","March","April","May","June","July","August","September","October","November","December"];
+// ── RECURRING CHARGES ──
+const RECUR_BUCKETS=[{key:'weekly',label:'Weekly',lo:4,hi:10,perYear:52},{key:'fortnightly',label:'Fortnightly',lo:11,hi:17,perYear:26},{key:'monthly',label:'Monthly',lo:25,hi:34,perYear:12},{key:'quarterly',label:'Quarterly',lo:88,hi:94,perYear:4},{key:'yearly',label:'Yearly',lo:362,hi:368,perYear:1}];
+const normaliseDesc=d=>(d||'').toUpperCase().replace(/\b\d{1,4}[\/\-.]\d{1,2}([\/\-.]\d{2,4})?\b/g,' ').replace(/\d+/g,' ').replace(/\s+/g,' ').trim();
+function detectRecurring(transactions,dismissed=[]){
+const skip=t=>t.ledgerlyType!=='expense'||t.isSavingsDeposit||t.isSinkingFundDeposit||t.isSinkingFundPayout||t.isDebtRepayment||(t.type||'').toUpperCase()==='TRANSFER';
+const groups={};
+transactions.forEach(t=>{
+if(skip(t))return;
+const key=t.merchant&&t.merchant.trim()?`m:${t.merchant.trim().toLowerCase()}`:`d:${normaliseDesc(t.description)}`;
+if(key==='d:')return;
+(groups[key]=groups[key]||{key,name:t.merchant&&t.merchant.trim()?t.merchant.trim():normaliseDesc(t.description),txs:[]}).txs.push(t);
+});
+const today=parseDt(todayStr);
+const median=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2;};
+const out=[];
+Object.values(groups).forEach(g=>{
+if(g.txs.length<3||dismissed.includes(g.key))return;
+const txs=[...g.txs].sort((a,b)=>a.date.localeCompare(b.date));
+const intervals=txs.slice(1).map((t,i)=>daysBetween(parseDt(txs[i].date),parseDt(t.date)));
+const bucket=RECUR_BUCKETS.find(b=>intervals.every(d=>d>=b.lo&&d<=b.hi));
+if(!bucket)return;
+const amts=txs.map(t=>Math.abs(t.amount)),med=median(amts);
+if(!amts.every(a=>Math.abs(a-med)<=med*0.1))return;
+const interval=median(intervals);
+const last=txs[txs.length-1];
+if(daysBetween(parseDt(last.date),today)>1.5*interval)return; // lapsed
+out.push({key:g.key,name:g.name,frequency:bucket.label,amount:med,annual:med*bucket.perYear,lastDate:last.date,count:txs.length,category:last.ledgerlyCategory});
+});
+return out.sort((a,b)=>b.annual-a.annual);
+}
+
 // ── CSS ────────────────────────────────────────────────────────
 const CSS=`
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Display&family=JetBrains+Mono:wght@400;600;700&display=swap');
@@ -2303,7 +2360,7 @@ return(
 <div><div style={{fontSize:13,fontWeight:700,marginBottom:2}}>Net Worth History</div><div style={{fontSize:11,color:C.t4}}>Auto-saved monthly</div></div>
 <div style={{display:"flex",alignItems:"center",gap:8}}>
 {snapshots.length>0&&<span style={{fontSize:11,color:C.t3}}>{snapshots.length} snapshot{snapshots.length!==1?"s":""}</span>}
-{snapshots.length>0&&<button onClick={()=>{const snap={id:Date.now(),date:todayStr,netWorth,totalAssets,totalLiabs,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalLiabs,auto:false};setSnapshots(prev=>[...prev.filter(s=>s.date!==todayStr),snap].sort((a,b)=>a.date.localeCompare(b.date)));}} style={{background:"none",border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 8px",color:C.t4,fontSize:10,cursor:"pointer"}}>↻ Update</button>}
+{snapshots.length>0&&<button onClick={()=>{const snap={id:Date.now(),date:todayStr,netWorth,totalAssets,totalLiabs,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalLiabs,freedomDateYear:plan.ready?plan.freedomYear:undefined,auto:false};setSnapshots(prev=>[...prev.filter(s=>s.date!==todayStr),snap].sort((a,b)=>a.date.localeCompare(b.date)));}} style={{background:"none",border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 8px",color:C.t4,fontSize:10,cursor:"pointer"}}>↻ Update</button>}
 </div>
 </Row>
 {snapshots.length===0&&<div style={{textAlign:"center",padding:"32px 0",color:C.t5}}><div style={{fontSize:28,marginBottom:8}}>📈</div><div style={{fontSize:13,color:C.t4,marginBottom:4}}>First snapshot coming soon</div><div style={{fontSize:11,color:C.t5}}>Recorded automatically each month</div></div>}
@@ -2515,6 +2572,7 @@ return(
 );
 })()}
 </div>
+<StressTestCard plan={plan} emergencyFund={emergencyFundTotal} portions={mortgagePortions} loanCfg={mortgageLoanCfg} transactions={syncedTransactions} entries={entries}/>
 <div className="card" style={{marginTop:-12}}>
 <div onClick={()=>setShowKiwiSaver(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
 <div>
@@ -3006,6 +3064,219 @@ fingerprintSeen.add(key);return true;
 });
 }
 
+// ── MONTHLY REVIEW ─────────────────────────────────────────────
+const RATE_DEFS=[{k:'savingsRate',l:'Savings Rate',c:"#06b6d4"},{k:'freedomRate',l:'Freedom Rate',c:"#a78bfa"},{k:'homeEquityRate',l:'Home Equity',c:"#f1f5f9"},{k:'expenseRatio',l:'Expense Ratio',c:"#fbbf24"}];
+const fmtPct=v=>v==null?'—':`${fmtN(v)}%`;
+function MonthlyReview({y,m,transactions,kiwisaverCfg,repaymentSplits,snapshots,freedomYearNow,portions,emergencyFund,bufferTarget,review,onNote,onClose,pastReviews}){
+useEffect(()=>{const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.body.style.overflow=prev;};},[]);
+const monthName=MON_LONG[((m%12)+12)%12];
+const earliest=transactions.length?transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date):null;
+const ctx={transactions,kiwisaverCfg,repaymentSplits};
+const hasData=r=>earliest&&dateKey(r.fullEnd)>=earliest;
+const rates=k=>{const r=monthRange(y,m+k);return hasData(r)?ratesForRange(r,ctx):null;};
+const cur=rates(0),prev=rates(-1);
+const six=[0,-1,-2,-3,-4,-5].map(rates).filter(Boolean);
+const avg=key=>{const v=six.map(r=>r[key]).filter(x=>x!=null);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;};
+// categories most above their 3-month average
+const catTotals=k=>{const r=monthRange(y,m+k);if(!hasData(r))return null;const sk=dateKey(r.start),ek=dateKey(r.fullEnd);const map={};transactions.forEach(t=>{if(t.date>=sk&&t.date<=ek&&isTrueExpTx(t)){const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);}});return map;};
+const curCats=catTotals(0)||{};
+const priorCats=[-1,-2,-3].map(catTotals).filter(Boolean);
+const overs=Object.entries(curCats).map(([c,v])=>{const a=priorCats.length?priorCats.reduce((s,mp)=>s+(mp[c]||0),0)/priorCats.length:0;return{cat:c,amount:v,avg:a,over:v-a,pct:a>0?(v-a)/a*100:null};}).filter(x=>x.over>0.005&&priorCats.length).sort((a,b)=>b.over-a.over).slice(0,3);
+// net worth change: first snapshot of the month to the first of the next month (≈ month end), else the month's last
+const sorted=[...snapshots].sort((a,b)=>a.date.localeCompare(b.date));
+const mk=monthKeyOf(new Date(y,m,1)),nk=monthKeyOf(new Date(y,m+1,1));
+const inMonth=sorted.filter(sn=>sn.date.slice(0,7)===mk);
+const startSnap=inMonth[0]||null;
+const endSnap=sorted.find(sn=>sn.date.slice(0,7)===nk)||(inMonth.length>1?inMonth[inMonth.length-1]:null);
+const split=startSnap&&endSnap&&['accessibleTotal','kiwisaverTotal','totalDebt'].every(f=>startSnap[f]!=null&&endSnap[f]!=null);
+const other=sn=>(sn.totalAssets||0)-(sn.accessibleTotal||0)-(sn.kiwisaverTotal||0);
+const nwRows=startSnap&&endSnap?[{l:'Net worth',v:endSnap.netWorth-startSnap.netWorth,bold:true},...(split?[{l:'Accessible',v:endSnap.accessibleTotal-startSnap.accessibleTotal},{l:'KiwiSaver',v:endSnap.kiwisaverTotal-startSnap.kiwisaverTotal},{l:'Other assets',v:other(endSnap)-other(startSnap)},{l:'Debt',v:-(endSnap.totalDebt-startSnap.totalDebt),note:endSnap.totalDebt<=startSnap.totalDebt?'paid down':'increased'}]:[])]:null;
+const freedomAgo=startSnap&&startSnap.freedomDateYear!==undefined?startSnap.freedomDateYear:undefined;
+// one suggested action
+const today=parseDt(todayStr);
+const soon=portions.find(p=>{if(!p.fixedUntil)return false;const d=daysBetween(today,parseDt(p.fixedUntil));return d>=0&&d<=90;});
+let action;
+if(soon)action={t:'Plan your refix',d:`${soon.label} comes off its fixed rate on ${soon.fixedUntil}.`};
+else if(bufferTarget>0&&emergencyFund<bufferTarget)action={t:`Top up your buffer: ${fmtS(bufferTarget-emergencyFund)} short`,d:`${fmtS(emergencyFund)} of ${fmtS(bufferTarget)}.`};
+else if(cur&&cur.investments<=0)action={t:`Nothing invested in ${monthName}`,d:'Even a small automatic transfer keeps the habit going.'};
+else if(overs[0]&&overs[0].pct!=null&&overs[0].pct>20)action={t:`${overs[0].cat} ran ${fmtS(overs[0].over)} over your usual`,d:`${fmtS(overs[0].amount)} vs about ${fmtS(overs[0].avg)} a month.`};
+else action={t:'On track. Keep going',d:'Nothing needs your attention this month.'};
+const box={background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:'14px 16px',marginBottom:12};
+const h={fontSize:11,color:C.t3,textTransform:'uppercase',letterSpacing:'.07em',fontWeight:700,marginBottom:10};
+const signed=v=>`${v>=0?'+':'−'}${fmtS(Math.abs(v))}`;
+return(
+<div style={{position:'fixed',inset:0,background:C.bg,zIndex:300,overflowY:'auto'}}>
+<div style={{maxWidth:720,margin:'0 auto',padding:'20px 16px 60px'}}>
+<Row mb={16}><div><div style={{fontSize:11,color:C.t4,textTransform:'uppercase',letterSpacing:'.08em'}}>Monthly review</div><div style={{fontSize:22,fontWeight:700,color:C.t1}}>{monthName} {new Date(y,m,1).getFullYear()}</div></div><button onClick={onClose} className="rb">Done</button></Row>
+<div style={{...box,background:'rgba(110,231,183,.08)',border:`1px solid rgba(110,231,183,.3)`}}><div style={{fontSize:11,color:C.green,fontWeight:700,marginBottom:4}}>THIS MONTH'S ONE THING</div><div style={{fontSize:15,fontWeight:700,color:C.t1}}>{action.t}</div><div style={{fontSize:12,color:C.t3,marginTop:3}}>{action.d}</div></div>
+<div style={box}><div style={h}>Net worth change</div>
+{!nwRows?<div style={{fontSize:12,color:C.t5,fontStyle:'italic'}}>Needs a snapshot from the start of {monthName} and one from its end (or the 1st of the next month).</div>:nwRows.map(r=>(
+<div key={r.l} style={{display:'flex',justifyContent:'space-between',padding:'5px 0',fontSize:r.bold?14:12,fontWeight:r.bold?700:400,color:r.bold?C.t1:C.t2}}><span>{r.l}{r.note&&<span style={{fontSize:10,color:C.t4}}> · {r.note}</span>}</span><Mono color={r.v>=0?C.green:C.red} size={r.bold?14:12}>{signed(r.v)}</Mono></div>))}
+{nwRows&&!split&&<div style={{fontSize:10,color:C.t5,marginTop:4}}>Older snapshots only stored net worth, so there's no breakdown yet.</div>}
+</div>
+<div style={box}><div style={h}>Rates</div>
+<div style={{display:'grid',gridTemplateColumns:'1.4fr 1fr 1fr 1fr',gap:6,fontSize:10,color:C.t4,marginBottom:4}}><span/><span style={{textAlign:'right'}}>{MON_SHORT[((m%12)+12)%12]}</span><span style={{textAlign:'right'}}>{MON_SHORT[((m-1)%12+12)%12]}</span><span style={{textAlign:'right'}}>6-mo avg</span></div>
+{RATE_DEFS.map(r=>(<div key={r.k} style={{display:'grid',gridTemplateColumns:'1.4fr 1fr 1fr 1fr',gap:6,padding:'5px 0',fontSize:12,borderTop:`1px solid ${C.border}`}}><span style={{color:C.t2}}>{r.l}</span><Mono color={C.t1} size={12}><span style={{display:'block',textAlign:'right'}}>{fmtPct(cur&&cur[r.k])}</span></Mono><span style={{textAlign:'right',color:C.t3,fontFamily:F.mono}}>{fmtPct(prev&&prev[r.k])}</span><span style={{textAlign:'right',color:C.t3,fontFamily:F.mono}}>{fmtPct(avg(r.k))}</span></div>))}
+</div>
+<div style={box}><div style={h}>Above your usual</div>
+{!overs.length?<div style={{fontSize:12,color:C.t5,fontStyle:'italic'}}>{priorCats.length?'No category ran above its 3-month average.':'Needs a few months of history.'}</div>:overs.map(o=>(
+<div key={o.cat} style={{display:'flex',justifyContent:'space-between',padding:'5px 0',fontSize:12}}><span style={{color:C.t2}}>{o.cat}</span><span><Mono color={C.red} size={12}>+{fmtS(o.over)}</Mono><span style={{fontSize:11,color:C.t4,marginLeft:6}}>{o.pct==null?'new':`+${fmtN(o.pct)}%`}</span></span></div>))}
+</div>
+<div style={box}><div style={h}>Freedom date</div>
+<div style={{fontSize:13,color:C.t2}}>Now: <strong style={{color:C.t1}}>{freedomYearNow??'not reached'}</strong> · a month ago: <strong style={{color:C.t1}}>{freedomAgo===undefined?'not recorded':freedomAgo??'not reached'}</strong>
+{freedomYearNow!=null&&freedomAgo!=null&&freedomAgo!==freedomYearNow&&<span style={{color:freedomYearNow<freedomAgo?C.green:C.amber}}> · {Math.abs(freedomAgo-freedomYearNow)} yr {freedomYearNow<freedomAgo?'sooner':'later'}</span>}</div>
+</div>
+<div style={box}><div style={h}>One thing I'll do this month</div>
+<textarea className="fi" rows={3} value={review?.note||''} onChange={e=>onNote(e.target.value)} placeholder="e.g. Move $50/fortnight more into investing" style={{resize:'vertical',fontFamily:F.sans}}/>
+</div>
+{pastReviews.length>0&&<div style={box}><div style={h}>Past reviews</div>
+{pastReviews.map(r=>{const[ry,rm]=r.month.split('-').map(Number);return(<div key={r.month} style={{padding:'6px 0',borderTop:`1px solid ${C.border}`}}><div style={{fontSize:11,color:C.t4}}>{MON_LONG[rm-1]} {ry}</div><div style={{fontSize:13,color:C.t2,marginTop:2}}>{r.note}</div></div>);})}
+</div>}
+</div>
+</div>
+);
+}
+// ── 12-MONTH TRENDS ────────────────────────────────────────────
+function TrendsCard({transactions,kiwisaverCfg,repaymentSplits}){
+const[open,setOpen]=useState(false);
+const[on,setOn]=useState({savingsRate:true,freedomRate:true,homeEquityRate:true,expenseRatio:true});
+const[hover,setHover]=useState(null);
+const pts=useMemo(()=>{
+if(!transactions.length)return[];
+const earliest=transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date);
+const t=parseDt(todayStr);const out=[];
+for(let i=12;i>=0;i--){const r=monthRange(t.getFullYear(),t.getMonth()-i);if(dateKey(r.fullEnd)<earliest)continue;out.push({...ratesForRange(r,{transactions,kiwisaverCfg,repaymentSplits}),label:`${MON_SHORT[r.start.getMonth()]} ${String(r.start.getFullYear()).slice(2)}`,soFar:r.inProgress});}
+return out;
+},[transactions,kiwisaverCfg,repaymentSplits]);
+if(!pts.length)return null;
+const W=360,H=150,L=30,R=8,T=10,B=20;
+const vals=pts.flatMap(p=>RATE_DEFS.filter(d=>on[d.k]).map(d=>p[d.k])).filter(v=>v!=null);
+const yMax=Math.max(50,Math.ceil(Math.max(0,...vals)/25)*25);
+const x=i=>L+(pts.length>1?i/(pts.length-1):.5)*(W-L-R);
+const yy=v=>T+(1-Math.min(v,yMax)/yMax)*(H-T-B);
+const full=pts.filter(p=>!p.soFar).length;
+const seg=(k,from,to)=>{let d='',pen=false;for(let i=from;i<=to;i++){const v=pts[i][k];if(v==null){pen=false;continue;}d+=`${pen?'L':'M'}${x(i).toFixed(1)},${yy(v).toFixed(1)} `;pen=true;}return d;};
+return(
+<div className="card">
+<div onClick={()=>setOpen(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
+<div><div style={{fontSize:14,fontWeight:600}}>12-month trends</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>{full} full month{full===1?'':'s'}{pts.some(p=>p.soFar)?' + this month so far':''}</div></div>
+<span style={{color:C.t4,fontSize:16,transform:open?'rotate(180deg)':'none',transition:'transform .2s'}}>▾</span>
+</div>
+{open&&<div style={{marginTop:12}}>
+<div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:8}}>{RATE_DEFS.map(d=><button key={d.k} onClick={()=>setOn(o=>({...o,[d.k]:!o[d.k]}))} className="rb" style={{fontSize:11,padding:'4px 9px',color:on[d.k]?d.c:C.t5,borderColor:on[d.k]?d.c:C.border}}>{d.l}</button>)}</div>
+<svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{display:'block'}} onMouseLeave={()=>setHover(null)} onMouseMove={e=>{const rc=e.currentTarget.getBoundingClientRect();const mx=(e.clientX-rc.left)*W/rc.width;const i=Math.round((mx-L)/((W-L-R)/Math.max(1,pts.length-1)));setHover(Math.max(0,Math.min(pts.length-1,i)));}}>
+{[0,.5,1].map(f=><g key={f}><line x1={L} x2={W-R} y1={yy(yMax*f)} y2={yy(yMax*f)} stroke={C.border}/><text x={L-4} y={yy(yMax*f)+3} fill={C.t5} fontSize={8} textAnchor="end">{yMax*f}%</text></g>)}
+{RATE_DEFS.filter(d=>on[d.k]).map(d=>{const lastFull=pts.length-1-(pts[pts.length-1].soFar?1:0);return(<g key={d.k}>
+<path d={seg(d.k,0,lastFull)} fill="none" stroke={d.c} strokeWidth={1.75}/>
+{pts[pts.length-1].soFar&&lastFull>=0&&<path d={seg(d.k,lastFull,pts.length-1)} fill="none" stroke={d.c} strokeWidth={1.75} strokeDasharray="3 3"/>}
+{pts.map((p,i)=>p[d.k]==null?null:<circle key={i} cx={x(i)} cy={yy(p[d.k])} r={hover===i?3:1.8} fill={d.c}/>)}
+</g>);})}
+{pts.map((p,i)=>(i===0||i===pts.length-1||i%3===0)?<text key={i} x={x(i)} y={H-6} fill={p.soFar?C.t3:C.t5} fontSize={8} textAnchor={i===0?'start':i===pts.length-1?'end':'middle'}>{p.soFar?'so far':p.label}</text>:null)}
+{hover!=null&&<line x1={x(hover)} x2={x(hover)} y1={T} y2={H-B} stroke={C.t4} strokeDasharray="2 2"/>}
+</svg>
+{hover!=null&&<div style={{background:C.border,borderRadius:10,padding:'8px 12px',marginTop:6,display:'flex',gap:14,flexWrap:'wrap',fontSize:11}}>
+<div style={{minWidth:'100%',fontWeight:700,color:C.t1,fontSize:12}}>{pts[hover].label}{pts[hover].soFar?' · so far':''}</div>
+{RATE_DEFS.map(d=><div key={d.k}><div style={{color:C.t3,fontSize:10}}>{d.l}</div><Mono color={d.c} size={12}>{fmtPct(pts[hover][d.k])}</Mono></div>)}
+</div>}
+</div>}
+</div>
+);
+}
+// ── RECURRING CHARGES ──────────────────────────────────────────
+function RecurringCard({transactions,dismissed,setDismissed}){
+const[open,setOpen]=useState(false);
+const items=useMemo(()=>detectRecurring(transactions,dismissed),[transactions,dismissed]);
+const touch=useRef({});
+if(!items.length&&!dismissed.length)return null;
+const total=items.reduce((s,i)=>s+i.annual,0);
+const dismiss=k=>setDismissed(d=>[...d,k]);
+return(
+<div className="card">
+<div onClick={()=>setOpen(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
+<div><div style={{fontSize:14,fontWeight:600}}>Recurring charges</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>{items.length} active · <Mono color={C.t2} size={11}>{fmt(total)}</Mono>/yr</div></div>
+<span style={{color:C.t4,fontSize:16,transform:open?'rotate(180deg)':'none',transition:'transform .2s'}}>▾</span>
+</div>
+{open&&<div style={{marginTop:12}}>
+{items.map(it=>(
+<div key={it.key} onTouchStart={e=>{touch.current[it.key]=e.touches[0].clientX;}} onTouchEnd={e=>{const x0=touch.current[it.key];if(x0!=null&&x0-e.changedTouches[0].clientX>60)dismiss(it.key);}} style={{display:'flex',alignItems:'center',gap:10,padding:'9px 0',borderTop:`1px solid ${C.border}`}}>
+<div style={{flex:1,minWidth:0}}><div style={{fontSize:13,color:C.t1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{it.name}</div><div style={{fontSize:11,color:C.t4}}>{it.frequency} · {fmt(it.amount)} · last {it.lastDate}</div></div>
+<Mono color={C.t2} size={12}>{fmt(it.annual)}/yr</Mono>
+<button onClick={()=>dismiss(it.key)} title="Not recurring" style={{background:'none',border:'none',color:C.t5,cursor:'pointer',fontSize:16}}>×</button>
+</div>))}
+{dismissed.length>0&&<button onClick={()=>setDismissed([])} style={{marginTop:8,background:'none',border:'none',color:C.t4,fontSize:11,cursor:'pointer',padding:0}}>Restore {dismissed.length} hidden</button>}
+<div style={{fontSize:10,color:C.t5,marginTop:6}}>Swipe left or tap × to mark something as not recurring.</div>
+</div>}
+</div>
+);
+}
+// ── STRESS TESTS ───────────────────────────────────────────────
+function StressTestCard({plan,emergencyFund,portions,loanCfg,transactions,entries}){
+const[open,setOpen]=useState(false);
+const today=parseDt(todayStr);
+const hasTx=transactions.length>0;
+const rentalDefault=useMemo(()=>{
+const perF=hasTx?(txWindowAnnual(transactions,t=>t.ledgerlyType==='income'&&t.ledgerlyCategory==='Rental Income',91)?.annual||0)*14/365:entries.filter(e=>e.type==='income'&&e.category==='Rental Income'&&e.recur!=='One-off').reduce((s,e)=>s+periodAmt(e,14),0);
+return Math.round(perF/2*100)/100;
+},[transactions,entries,hasTx]);
+const[inp,setInp]=useState({months:'3',rise:'2',rental:null});
+const months=cfgNum(inp.months,3),rise=cfgNum(inp.rise,2),rentalLost=cfgNum(inp.rental,rentalDefault);
+const r=useMemo(()=>{
+const states=portions.map(p=>({p,st:portionTodayState(p,loanCfg,transactions)})).filter(x=>x.st.balance>0);
+const mortgageMonthly=states.reduce((s,{st})=>s+st.repayment*PAY_FREQS[st.freq].ppy/12,0);
+const nonSalaryAnnual=hasTx?(txWindowAnnual(transactions,t=>t.ledgerlyType==='income'&&t.ledgerlyCategory!=='Salary',365)?.annual||0):entries.filter(e=>e.type==='income'&&e.category!=='Salary'&&e.recur!=='One-off').reduce((s,e)=>s+periodAmt(e,365),0);
+const spendMonthly=plan.spending.annual/12;
+const shortfall=spendMonthly+mortgageMonthly-nonSalaryAnnual/12;
+// per-fortnight base: last 3 full calendar months of transactions, else budget entries
+let base;
+if(hasTx){const from=monthRange(today.getFullYear(),today.getMonth()-3).start,to=monthRange(today.getFullYear(),today.getMonth()-1).fullEnd;
+const earliest=parseDt(transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date));const s0=earliest>from?earliest:from;const days=Math.max(1,daysBetween(s0,to)+1);
+const rr=ratesForRange({start:s0,end:to},{transactions});const f=14/days;
+base={income:rr.income*f,trueExp:rr.trueExpenses*f,saved:(rr.savings+rr.investments)*f,src:`last ${days} days`};}
+else{const pe=e=>periodAmt(e,14);const rec=entries.filter(e=>e.recur!=='One-off');base={income:rec.filter(e=>e.type==='income').reduce((s,e)=>s+pe(e),0),trueExp:rec.filter(e=>e.type==='expense'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+pe(e),0),saved:rec.filter(e=>e.type==='expense'&&SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+pe(e),0),src:'budget'};}
+const leftOver=base.income-base.trueExp-base.saved;
+const er=base.income>0?base.trueExp/base.income*100:null;
+// rate rise: every portion +rise% at its next refix, repayment recalculated to keep the end date
+const extraF=states.reduce((s,{p,st})=>{const sc=buildForwardSchedule({...st,atRefix:'keepEndDate'},0,0,stressRateChanges(st,p.fixedUntil,rise));const hit=sc.find(e=>Math.abs(e.repayment-st.repayment)>0.005);return s+(hit?(hit.repayment-st.repayment)*PAY_FREQS[st.freq].ppy/26:0);},0);
+const lasts=sf=>sf<=0?Infinity:emergencyFund/sf;
+const allShortfall=shortfall+extraF*26/12+rentalLost*26/12;
+return{mortgageMonthly,nonSalaryMonthly:nonSalaryAnnual/12,spendMonthly,shortfall,jobLasts:lasts(shortfall),base,leftOver,er,extraF,
+rateER:base.income>0?(base.trueExp+extraF)/base.income*100:null,
+flatLeftOver:leftOver-rentalLost,flatER:base.income-rentalLost>0?base.trueExp/(base.income-rentalLost)*100:null,
+allShortfall,allLasts:lasts(allShortfall)};
+},[portions,loanCfg,transactions,entries,hasTx,plan,emergencyFund,rise,rentalLost]);
+const fmtMonths=v=>v===Infinity?'indefinitely':`${fmtN(Math.floor(v*10)/10)} months`;
+const lbl={fontSize:10,color:C.t3,display:'block',marginBottom:4};
+const box={background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:'10px 12px',marginBottom:8};
+const ok=r.jobLasts>=months,okAll=r.allLasts>=months;
+return(
+<div className="card" style={{marginTop:-12}}>
+<div onClick={()=>setOpen(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
+<div><div style={{fontSize:13,fontWeight:700,color:C.t1}}>Stress tests</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>Job loss · rate rise · flatmate leaves · all three: buffer lasts {fmtMonths(r.allLasts)}</div></div>
+<span style={{color:C.t4,fontSize:16,transform:open?'rotate(180deg)':'none',transition:'transform .2s'}}>▾</span>
+</div>
+{open&&<div style={{borderTop:`1px solid ${C.border}`,marginTop:14,paddingTop:14}}>
+<div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8,marginBottom:12}}>
+<div><label style={lbl}>Months without salary</label><input className="fi" type="text" inputMode="decimal" value={inp.months} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,months:e.target.value}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Rate rise at refix (%)</label><input className="fi" type="text" inputMode="decimal" value={inp.rise} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,rise:e.target.value}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Rent lost per fortnight</label><input className="fi" type="text" inputMode="decimal" placeholder={String(rentalDefault)} value={inp.rental??''} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,rental:e.target.value}))} style={{padding:'6px 10px'}}/></div>
+</div>
+<div style={box}><div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>Job loss</div>
+<div style={{fontSize:13,color:ok?C.green:C.red,fontWeight:600}}>Buffer lasts {fmtMonths(r.jobLasts)} vs. {fmtN(months)} months tested</div>
+<div style={{fontSize:10,color:C.t4,marginTop:4,lineHeight:1.5}}>Shortfall {fmtS(Math.max(0,r.shortfall))}/mo = {fmtS(r.spendMonthly)} lifelong spending + {fmtS(r.mortgageMonthly)} mortgage − {fmtS(r.nonSalaryMonthly)} other income · emergency fund {fmtS(emergencyFund)}{emergencyFund<=0?' (mark your emergency fund in edit mode)':''}</div></div>
+<div style={box}><div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>Rates +{fmtN(rise)}% at next refix</div>
+<div style={{fontSize:13,color:r.extraF>0?C.amber:C.t2,fontWeight:600}}>{r.extraF>0?`+${fmt(r.extraF)} per fortnight`:'No mortgage repayments affected'}</div>
+<div style={{fontSize:10,color:C.t4,marginTop:4}}>Expense Ratio {fmtPct(r.er)} → {fmtPct(r.rateER)}</div></div>
+<div style={box}><div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>Flatmate leaves (−{fmt(rentalLost)}/fortnight)</div>
+<div style={{fontSize:13,color:r.flatLeftOver<0?C.red:C.t1,fontWeight:600}}>Left over {r.flatLeftOver<0?'−':''}{fmt(Math.abs(r.flatLeftOver))} per fortnight <span style={{fontSize:11,color:C.t4,fontWeight:400}}>(now {fmt(r.leftOver)})</span></div>
+<div style={{fontSize:10,color:C.t4,marginTop:4}}>Expense Ratio {fmtPct(r.er)} → {fmtPct(r.flatER)} · based on {r.base.src}</div></div>
+<div style={{...box,marginBottom:0,borderColor:okAll?'rgba(110,231,183,.35)':'rgba(251,113,133,.35)'}}><div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>All three together</div>
+<div style={{fontSize:13,color:okAll?C.green:C.red,fontWeight:600}}>Buffer lasts {fmtMonths(r.allLasts)}</div>
+<div style={{fontSize:10,color:C.t4,marginTop:4}}>Shortfall {fmtS(Math.max(0,r.allShortfall))}/mo</div></div>
+</div>}
+</div>
+);
+}
+
 // ── APP ────────────────────────────────────────────────────────
 export default function App(){
 const[entries,setEntries]=useState(()=>loadLS('ft_entries',SEED));
@@ -3033,7 +3304,12 @@ const[txLimit,setTxLimit]=useState(90);
 const[txEditingId,setTxEditingId]=useState(null);
 const[showRules,setShowRules]=useState(false);
 const[actualsMode,setActualsMode]=useState(false);
-const[actualsOffset,setActualsOffset]=useState(0); // 0 = this period so far, -1 = last full period
+const[actualsOffset,setActualsOffset]=useState(0);
+const[monthlyReviews,setMonthlyReviews]=useState(()=>loadLS('ft_monthlyReviews',[]));
+const[showReview,setShowReview]=useState(false);
+const[lastBackupAt,setLastBackupAt]=useState(()=>loadLS('ft_lastBackupAt',null));
+const[backupSnoozeUntil,setBackupSnoozeUntil]=useState(()=>loadLS('ft_backupReminderSnoozeUntil',null));
+const[recurringDismissed,setRecurringDismissed]=useState(()=>loadLS('ft_recurringDismissed',[])); // 0 = this period so far, -1 = last full period
 const importFileRef=useRef(null);
 const chartsRef=useRef(null);
 const chartsAnchor=useRef(null);
@@ -3088,6 +3364,9 @@ useEffect(()=>{localStorage.setItem('ft_assets',JSON.stringify(assets));},[asset
 useEffect(()=>{localStorage.setItem('ft_liabilities',JSON.stringify(liabilities));},[liabilities]);
 useEffect(()=>{localStorage.setItem('ft_freedomMapCfg',JSON.stringify(freedomMapCfg));},[freedomMapCfg]);
 useEffect(()=>{localStorage.setItem('ft_kiwisaverCfg',JSON.stringify(kiwisaverCfg));},[kiwisaverCfg]);
+useEffect(()=>{localStorage.setItem('ft_monthlyReviews',JSON.stringify(monthlyReviews));},[monthlyReviews]);
+useEffect(()=>{localStorage.setItem('ft_recurringDismissed',JSON.stringify(recurringDismissed));},[recurringDismissed]);
+useEffect(()=>{if(backupSnoozeUntil)localStorage.setItem('ft_backupReminderSnoozeUntil',JSON.stringify(backupSnoozeUntil));},[backupSnoozeUntil]);
 useEffect(()=>{localStorage.setItem('ft_retirementCfg',JSON.stringify(retirementCfg));},[retirementCfg]);
 useEffect(()=>{localStorage.setItem('ft_inflationHistory',JSON.stringify(inflationHistory));},[inflationHistory]);
 useEffect(()=>{localStorage.setItem('ft_investmentMilestones',JSON.stringify(investmentMilestones));},[investmentMilestones]);
@@ -3275,7 +3554,7 @@ const thisMonth=todayStr.slice(0,7);
 if(networthSnapshots.some(s=>s.date.slice(0,7)===thisMonth))return;
 const totalA=assets.reduce((s,a)=>s+Number(a.value),0);
 const totalL=liabilities.reduce((s,l)=>s+(Number(l.value)||0),0);
-setNetworthSnapshots(prev=>[...prev,{id:Date.now(),date:todayStr,netWorth:totalA-totalL,totalAssets:totalA,totalLiabs:totalL,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalL,auto:true}].sort((a,b)=>a.date.localeCompare(b.date)));
+setNetworthSnapshots(prev=>[...prev,{id:Date.now(),date:todayStr,netWorth:totalA-totalL,totalAssets:totalA,totalLiabs:totalL,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalL,freedomDateYear:freedomPlan.ready?freedomPlan.freedomYear:undefined,auto:true}].sort((a,b)=>a.date.localeCompare(b.date)));
 },[assets,liabilities,networthSnapshots]);
 
 const pDays=PERIODS.find(p=>p.key===displayPeriod).days;
@@ -3353,6 +3632,15 @@ const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mor
 const actualHomeEquity=useMemo(()=>{const start=dateKey(periodRange.start),end=dateKey(periodRange.end);return repaymentSplits.filter(r=>r.date>=start&&r.date<=end).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,periodRange]);
 const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
+const reviewDate=(()=>{const t=parseDt(todayStr);return new Date(t.getFullYear(),t.getMonth()-1,1);})();
+const reviewKey=monthKeyOf(reviewDate);
+const reviewEntry=monthlyReviews.find(r=>r.month===reviewKey);
+const openReview=()=>{setMonthlyReviews(prev=>prev.some(r=>r.month===reviewKey)?prev.map(r=>r.month===reviewKey&&!r.openedAt?{...r,openedAt:new Date().toISOString()}:r):[...prev,{month:reviewKey,openedAt:new Date().toISOString(),note:''}]);setShowReview(true);};
+const setReviewNote=note=>setMonthlyReviews(prev=>prev.map(r=>r.month===reviewKey?{...r,note}:r));
+const emergencyFundTotalApp=assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+(Number(a.value)||0),0);
+const bufferTargetApp=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0)*(Number(freedomMapCfg.bufferMonths)||3);
+const backupAgeDays=lastBackupAt?Math.floor((Date.now()-new Date(lastBackupAt).getTime())/DAY_MS):null;
+const showBackupBanner=(backupAgeDays==null||backupAgeDays>30)&&!(backupSnoozeUntil&&Date.now()<new Date(backupSnoozeUntil).getTime());
 const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg]);
 const homeEquityBase=actualsMode&&hasActualData?actualIncome:totalIncome;
 const displayHomeEquityRate=homeEquityBase>0?displayHomeEquity/homeEquityBase*100:0;
@@ -3386,6 +3674,7 @@ const url=URL.createObjectURL(blob);
 const a=document.createElement('a');
 a.href=url;a.download=`ledgerly-backup-${todayStr}.json`;a.click();
 URL.revokeObjectURL(url);
+const at=new Date().toISOString();localStorage.setItem('ft_lastBackupAt',JSON.stringify(at));setLastBackupAt(at);
 }
 function handleImportFile(e){
 const file=e.target.files&&e.target.files[0];
@@ -3421,6 +3710,16 @@ return(
 <div style={{maxWidth:720,margin:"0 auto",padding:"20px 16px 0"}}>
 
 {view==="dashboard"&&<>
+{showBackupBanner&&<div style={{display:"flex",alignItems:"center",gap:8,background:"rgba(251,191,36,.08)",border:"1px solid rgba(251,191,36,.3)",borderRadius:10,padding:"7px 12px",marginBottom:10,fontSize:12}}>
+<button onClick={exportData} style={{flex:1,textAlign:"left",background:"none",border:"none",color:C.amber,cursor:"pointer",fontSize:12,fontFamily:F.sans,padding:0}}>{backupAgeDays==null?"No backup yet":`Last backup ${backupAgeDays} day${backupAgeDays===1?"":"s"} ago`} · <span style={{textDecoration:"underline"}}>Export now</span></button>
+<button onClick={()=>setBackupSnoozeUntil(new Date(Date.now()+7*DAY_MS).toISOString())} title="Remind me in 7 days" style={{background:"none",border:"none",color:C.t4,cursor:"pointer",fontSize:15,padding:0}}>×</button>
+</div>}
+{!(reviewEntry&&reviewEntry.openedAt)&&<button onClick={openReview} style={{width:"100%",textAlign:"left",background:"linear-gradient(135deg,rgba(110,231,183,.12),rgba(59,130,246,.1))",border:"1px solid rgba(110,231,183,.35)",borderRadius:12,padding:"12px 14px",marginBottom:12,cursor:"pointer",fontFamily:F.sans}}>
+<div style={{fontSize:14,fontWeight:700,color:C.t1}}>Your {MON_LONG[reviewDate.getMonth()]} review is ready</div>
+<div style={{fontSize:11,color:C.t3,marginTop:2}}>Net worth, rates, what ran over and one thing to do · 2 minutes ›</div>
+</button>}
+{reviewEntry&&reviewEntry.openedAt&&<div style={{textAlign:"right",marginTop:-4,marginBottom:8}}><button onClick={()=>setShowReview(true)} style={{background:"none",border:"none",color:C.t4,fontSize:11,cursor:"pointer",padding:0}}>{MON_LONG[reviewDate.getMonth()]} review ›</button></div>}
+{showReview&&<MonthlyReview y={reviewDate.getFullYear()} m={reviewDate.getMonth()} transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits} snapshots={networthSnapshots} freedomYearNow={freedomPlan.ready?freedomPlan.freedomYear:null} portions={mortgagePortions} emergencyFund={emergencyFundTotalApp} bufferTarget={bufferTargetApp} review={reviewEntry} onNote={setReviewNote} onClose={()=>setShowReview(false)} pastReviews={monthlyReviews.filter(r=>r.month!==reviewKey&&r.note&&r.note.trim()).sort((a,b)=>b.month.localeCompare(a.month))}/>}
 <div style={{marginBottom:16}}>
 {AKAHU_ENABLED&&<button onClick={()=>{captureChartsAnchor();setActualsMode(v=>!v);setScenarioMode(false);}} style={{width:"100%",background:actualsMode?"rgba(6,182,212,.15)":C.card,border:`1px solid ${actualsMode?C.cyan:C.border}`,borderRadius:10,padding:"9px 16px",color:actualsMode?C.cyan:C.t3,fontSize:12,fontWeight:600,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}>
 <span style={{whiteSpace:'nowrap',flexShrink:0}}>🔍 Actuals Mode</span>
@@ -3586,6 +3885,8 @@ return(
 })}
 </div>
 )}
+{actualsMode&&<TrendsCard transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits}/>}
+{syncedTransactions.length>0&&<RecurringCard transactions={syncedTransactions} dismissed={recurringDismissed} setDismissed={setRecurringDismissed}/>}
 <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:12,marginTop:4}}>
 <div style={{fontSize:11,color:C.t4,textTransform:"uppercase",letterSpacing:".08em",fontWeight:700}}>{allTime?"All Time Charts":displayPeriod==="yearly"?"Monthly Charts":"Daily Charts"}</div>
 <button onClick={()=>{captureChartsAnchor();setAllTime(v=>!v);}} style={{border:`1px solid ${allTime?C.green:C.border}`,borderRadius:8,padding:"5px 10px",fontSize:12,fontWeight:700,cursor:"pointer",background:allTime?"rgba(110,231,183,.1)":"none",color:allTime?C.green:C.t3,whiteSpace:"nowrap"}}>All time</button>
