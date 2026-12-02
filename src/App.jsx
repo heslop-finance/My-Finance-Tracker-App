@@ -28,22 +28,6 @@ const DAYS_SHORT=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 const MON_SHORT=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const RECURDAYS={Weekly:7,Fortnightly:14,Monthly:30.44,Quarterly:91.31,Yearly:365};
 const PWORD={weekly:"week",fortnightly:"fortnight",monthly:"month",yearly:"year"};
-// LEGACY — id-keyed seed data only, used once to bootstrap akahuAccountMap. Do not add new accounts here; add them to AKAHU_ACCOUNT_RULES by name instead.
-const AKAHU_ACCOUNTS={
-'acc_cmp6ij34i002i02jp6ym1f040':{name:'YouMoney',treat:'transactions'},
-'acc_cmp6ij356002o02jpfo8jee7t':{name:'Travel',treat:'savings'},
-'acc_cmp6ij34p002k02jp28m57k9k':{name:'Sony 200-600mm',treat:'savings'},
-'acc_cmp6ij35b002q02jp3a0qgbs3':{name:'Expenses',treat:'transactions'},
-'acc_cmp6ij34y002m02jpa4g4expy':{name:'Rainy Day',treat:'savings'},
-'acc_cmp6ij35h002s02jpehhug74g':{name:'Holding Account',treat:'transactions'},
-'acc_cmp10iudy000002l42skl21mf':{name:'Student Loan',treat:'balance_only'},
-'acc_cmp10lt9u000002l49rfchell':{name:'Sharesies',treat:'balance_only'},
-'acc_cmp10amt5000002jy6g9lbdzw':{name:'YouMoney',treat:'transactions'},
-'acc_cmp10amtq000102jyg87s1g5v':{name:'Travel',treat:'savings'},
-'acc_cmp10amut000202jy57yv6lxu':{name:'Sony 200-600mm',treat:'savings'},
-'acc_cmp10amvb000302jyeonj9pi4':{name:'Expenses',treat:'transactions'},
-'acc_cmp10amvd000402jyhyhsb873':{name:'Rainy Day',treat:'savings'},
-};
 const AKAHU_ACCOUNT_RULES={
 'Main':{treat:'transactions'},
 'Travel':{treat:'savings'},
@@ -1293,26 +1277,36 @@ return(<>
 }
 
 // ── UPCOMING PAYMENTS ─────────────────────────────────────────
-function advanceDueDate(dateStr,recur){
-const d=parseDt(dateStr);
-if(recur==='Weekly')d.setDate(d.getDate()+7);
-else if(recur==='Fortnightly')d.setDate(d.getDate()+14);
-else if(recur==='Monthly')d.setMonth(d.getMonth()+1);
-else if(recur==='Quarterly')d.setMonth(d.getMonth()+3);
-else if(recur==='Yearly')d.setFullYear(d.getFullYear()+1);
-return dateKey(d);
+// nth occurrence of a recurring date, always computed from the original (base) date so month-end
+// dates don't drift: months are added to the base year/month and the day clamped to that month.
+function nthOccurrence(baseStr,recur,n){
+const b=parseDt(baseStr);
+if(recur==='Weekly'||recur==='Fortnightly'){const d=new Date(b);d.setDate(d.getDate()+n*(recur==='Weekly'?7:14));return dateKey(d);}
+const step={Monthly:1,Quarterly:3,Yearly:12}[recur];
+if(!step)return baseStr;
+const total=b.getMonth()+n*step;
+const y=b.getFullYear()+Math.floor(total/12),m=((total%12)+12)%12;
+return dateKey(new Date(y,m,Math.min(b.getDate(),new Date(y,m+1,0).getDate())));
+}
+// First occurrence of base's series on or after minStr.
+function occurrenceOnOrAfter(baseStr,recur,minStr){
+let n=0,d=baseStr;
+while(d<minStr&&n<20000){n++;d=nthOccurrence(baseStr,recur,n);}
+return d;
+}
+// Next occurrence strictly after dateStr, in the series anchored at anchorStr.
+function advanceDueDate(dateStr,recur,anchorStr=dateStr){
+const next=parseDt(dateStr);next.setDate(next.getDate()+1);
+return occurrenceOnOrAfter(anchorStr,recur,dateKey(next));
 }
 function effectiveNextDue(payment){
 if(payment.recur==='One-off')return payment.dueDate;
-let d=payment.dueDate;
-while(d<todayStr)d=advanceDueDate(d,payment.recur);
-return d;
+const anchor=payment.anchorDate||payment.dueDate;
+return occurrenceOnOrAfter(anchor,payment.recur,payment.dueDate>todayStr?payment.dueDate:todayStr);
 }
 function nextDueFromEntry(entry){
 if(!entry.startDate||entry.recur==='One-off'||entry.recur==='Variable')return null;
-let d=entry.startDate;
-while(d<todayStr)d=advanceDueDate(d,entry.recur);
-return d;
+return occurrenceOnOrAfter(entry.startDate,entry.recur,todayStr);
 }
 function PaymentForm({value,onChange,onSubmit,onCancel,submitLabel,akahuBalances=[]}){
 return(
@@ -1362,7 +1356,7 @@ const remaining=Math.max(0,p.amount-(p.saved||0));
 return remaining/periodsLeft;
 };
 function markPaid(p){
-setPayments(prev=>prev.map(x=>{if(x.id!==p.id)return x;if(x.recur==='One-off')return null;return{...x,dueDate:advanceDueDate(effectiveNextDue(x),x.recur),saved:0};}).filter(Boolean));
+setPayments(prev=>prev.map(x=>{if(x.id!==p.id)return x;if(x.recur==='One-off')return null;const anchor=x.anchorDate||x.dueDate;return{...x,anchorDate:anchor,dueDate:advanceDueDate(effectiveNextDue(x),x.recur,anchor),saved:0};}).filter(Boolean));
 }
 function handleAdd(){
 if(!form.name||!form.amount||!form.dueDate)return;
@@ -2392,6 +2386,9 @@ return <g><rect x={tx} y={ty} width={100} height={40} rx={6} fill={C.card} strok
 <div>
 <div style={{fontSize:13,fontWeight:700,color:C.t1}}>{!plan.ready?'Freedom date':plan.result.reached?`Freedom date: ${plan.freedomYear} · age ${fmtN(plan.result.age)}`:'Freedom date: not reached at current rate'}</div>
 <div style={{fontSize:11,color:C.t4,marginTop:2}}>{plan.ready?`When accessible investments can fund life without work · today's dollars`:'Enter your age in the assumptions to see your Freedom date'}</div>
+{plan.p.spend>0&&(()=>{const payNow=plan.p.accessible0*plan.p.wr;return(
+<div style={{fontSize:11,color:C.t3,marginTop:6,lineHeight:1.5}}>Your accessible money could pay <span style={{color:C.t1,fontWeight:600}}>{fmtS(payNow)}/yr</span> today ({fmtN(payNow/plan.p.spend*100)}% of lifelong spending)</div>);})()}
+{plan.ready&&plan.result.reached&&<div style={{fontSize:11,color:C.t3,lineHeight:1.5}}>At your Freedom date: <span style={{color:C.green,fontWeight:600}}>{fmtS(plan.result.accessible*plan.p.wr)}/yr</span> from accessible money</div>}
 </div>
 <span style={{color:C.t4,fontSize:16,display:'inline-block',transform:showRetirement?'rotate(180deg)':'rotate(0deg)',transition:'transform .2s'}}>▾</span>
 </div>
@@ -2873,11 +2870,11 @@ style={{background:t.needsReview?"rgba(251,191,36,.06)":C.bg,border:`1px solid $
 <div style={{marginTop:10,borderTop:`1px solid ${C.border}`,paddingTop:10}} onClick={e=>e.stopPropagation()}>
 <div style={{fontSize:11,color:C.t3,marginBottom:6}}>Recategorise</div>
 <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-<select className="fi" defaultValue={t.ledgerlyCategory} onChange={e=>{const newCat=e.target.value;const newType=INCOME_CATS.includes(newCat)?'income':'expense';setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false}:x));}} style={{flex:1,padding:"7px 10px",fontSize:13}}>
+<select className="fi" defaultValue={t.ledgerlyCategory} onChange={e=>{const newCat=e.target.value;const newType=INCOME_CATS.includes(newCat)?'income':'expense';setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false,userEdited:true}:x));}} style={{flex:1,padding:"7px 10px",fontSize:13}}>
 <optgroup label="Expenses">{EXPENSE_CATS.map(c=><option key={c} value={c}>{c}</option>)}</optgroup>
 <optgroup label="Income">{INCOME_CATS.map(c=><option key={c} value={c}>{c}</option>)}</optgroup>
 </select>
-<button onClick={()=>{const newCat=t.ledgerlyCategory;const newType=INCOME_CATS.includes(newCat)?'income':'expense';const merchant=t.merchant||null;const matchField=merchant?'merchant':'description';const matchValue=(merchant||t.description||'').trim();setCategoryRules(prev=>{const exists=prev.find(r=>r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase());if(exists)return prev.map(r=>{const key=r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase();return key?{...r,matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}:r;});return[...prev,{id:Date.now(),matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}];});const matchValueLower=matchValue.toLowerCase();setSyncedTransactions(prev=>prev.map(x=>{const xVal=((matchField==='merchant'?x.merchant:x.description)||'').toLowerCase();if(xVal===matchValueLower)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false};return x;}));setTxEditingId(null);}} style={{background:"rgba(110,231,183,.1)",border:`1px solid ${C.green}`,borderRadius:8,padding:"7px 12px",color:C.green,fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>Save as rule</button>
+<button onClick={()=>{const newCat=t.ledgerlyCategory;const newType=INCOME_CATS.includes(newCat)?'income':'expense';const merchant=t.merchant||null;const matchField=merchant?'merchant':'description';const matchValue=(merchant||t.description||'').trim();setCategoryRules(prev=>{const exists=prev.find(r=>r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase());if(exists)return prev.map(r=>{const key=r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase();return key?{...r,matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}:r;});return[...prev,{id:Date.now(),matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}];});const matchValueLower=matchValue.toLowerCase();setSyncedTransactions(prev=>prev.map(x=>{const xVal=((matchField==='merchant'?x.merchant:x.description)||'').toLowerCase();if(x.id===t.id)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false,userEdited:true};if(xVal===matchValueLower)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false};return x;}));setTxEditingId(null);}} style={{background:"rgba(110,231,183,.1)",border:`1px solid ${C.green}`,borderRadius:8,padding:"7px 12px",color:C.green,fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>Save as rule</button>
 <button onClick={()=>{if(window.confirm("Delete this transaction? This only removes it from Ledgerly — it won't affect your bank account.")){setSyncedTransactions(prev=>prev.filter(x=>x.id!==t.id));setTxEditingId(null);}}} style={{background:"rgba(251,113,133,.12)",border:`1px solid ${C.red}`,borderRadius:8,padding:"7px 12px",color:C.red,fontSize:11,fontWeight:700,cursor:"pointer"}}>Delete</button>
 <button onClick={()=>setTxEditingId(null)} style={{background:"none",border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 12px",color:C.t4,fontSize:11,cursor:"pointer"}}>Cancel</button>
 </div>
@@ -2968,46 +2965,44 @@ const NEVER_TRANSFER_TYPES=new Set(['EFTPOS','DIRECT DEBIT','PAYMENT','ATM','CRE
 function canBeTransferLeg(t){
 return !NEVER_TRANSFER_TYPES.has((t.type||'').toUpperCase());
 }
-function dedupeAndMatchTransfers(txns,updatedAccountMap){
-const transferIds=new Set();
+// Special legs carry meaning of their own and are never removed as transfers; their partner is.
+const isSpecialLeg=t=>!!(t.isDebtRepayment||t.isSavingsDeposit||t.isSinkingFundDeposit||t.userEdited);
+// Pair transfer legs (same amount, opposite sign, two own accounts, within 5 minutes).
+// Returns the ids to remove and, for debt repayments, the treat of the account that funded them.
+// userEdited legs are never removed.
+function findTransferPairs(txns,updatedAccountMap){
+const removeIds=new Set(),paired=new Set(),funded={};
 txns.forEach((a,ai)=>{
-if(transferIds.has(a.id))return;
-if(!canBeTransferLeg(a))return;
+if(paired.has(a.id)||!canBeTransferLeg(a))return;
 let best=null,bestDiff=Infinity;
 txns.forEach((b,bi)=>{
-if(ai===bi||transferIds.has(b.id))return;
+if(ai===bi||paired.has(b.id))return;
 if(a.account===b.account)return;
 if(!canBeTransferLeg(b))return;
 const absAmountMatch=Math.abs(a.amount)===Math.abs(b.amount);
 const oppositeSign=(a.amount>0&&b.amount<0)||(a.amount<0&&b.amount>0);
 const bothOwnAccounts=updatedAccountMap[a.account]&&updatedAccountMap[b.account];
 const timeDiff=Math.abs(new Date(a.timestamp||a.date)-new Date(b.timestamp||b.date));
-const withinTimeWindow=timeDiff<=5*60*1000;
-if(absAmountMatch&&oppositeSign&&bothOwnAccounts&&withinTimeWindow&&timeDiff<bestDiff){
-best=b;bestDiff=timeDiff;
-}
+if(absAmountMatch&&oppositeSign&&bothOwnAccounts&&timeDiff<=5*60*1000&&timeDiff<bestDiff){best=b;bestDiff=timeDiff;}
 });
-if(best){
-const aSpecial=a.isDebtRepayment||a.isSavingsDeposit||a.isSinkingFundDeposit;
-const bSpecial=best.isDebtRepayment||best.isSavingsDeposit||best.isSinkingFundDeposit;
-if(aSpecial&&!bSpecial){
-if(a.isDebtRepayment)a.fundedFromTreat=(updatedAccountMap[best.account]||{}).treat||'transactions';
-transferIds.add(best.id);
-}
-else if(bSpecial&&!aSpecial){
-if(best.isDebtRepayment)best.fundedFromTreat=(updatedAccountMap[a.account]||{}).treat||'transactions';
-transferIds.add(a.id);
-}
-else{transferIds.add(a.id);transferIds.add(best.id);}
-}
+if(!best)return;
+paired.add(a.id);paired.add(best.id);
+const aSpecial=isSpecialLeg(a),bSpecial=isSpecialLeg(best);
+const treatOf=acc=>(updatedAccountMap[acc]||{}).treat||'transactions';
+if(aSpecial&&!bSpecial){if(a.isDebtRepayment)funded[a.id]=treatOf(best.account);removeIds.add(best.id);}
+else if(bSpecial&&!aSpecial){if(best.isDebtRepayment)funded[best.id]=treatOf(a.account);removeIds.add(a.id);}
+else[a,best].forEach(x=>{if(!x.userEdited)removeIds.add(x.id);});
 });
-const afterTransferRemoval=txns.filter(t=>!transferIds.has(t.id));
-const fingerprintSeen=new Map();
-return afterTransferRemoval.filter(t=>{
-const key=`${t.timestamp||t.date}|${Math.abs(t.amount)}|${t.description||''}`;
+return{removeIds,funded};
+}
+const txFingerprint=t=>`${t.timestamp||t.date}|${Math.abs(t.amount)}|${t.description||''}`;
+function dedupeAndMatchTransfers(txns,updatedAccountMap){
+const{removeIds,funded}=findTransferPairs(txns,updatedAccountMap);
+const fingerprintSeen=new Set();
+return txns.filter(t=>!removeIds.has(t.id)).map(t=>funded[t.id]?{...t,fundedFromTreat:funded[t.id]}:t).filter(t=>{
+const key=txFingerprint(t);
 if(fingerprintSeen.has(key))return false;
-fingerprintSeen.set(key,true);
-return true;
+fingerprintSeen.add(key);return true;
 });
 }
 
@@ -3123,14 +3118,14 @@ chartsAnchor.current=null;
 },[displayPeriod,allTime,actualsMode]);
 useEffect(()=>{const params=new URLSearchParams(window.location.search);if(params.get('akahu')==='enable'){localStorage.setItem('ft_akahu_enabled','true');window.location.href=window.location.pathname;}if(params.get('akahu')==='disable'){localStorage.removeItem('ft_akahu_enabled');window.location.href=window.location.pathname;}},[]);
 useEffect(()=>{if(!AKAHU_ENABLED)return;if(!lastSynced){handleSync();return;}const hoursSinceSync=(Date.now()-new Date(lastSynced).getTime())/(1000*60*60);if(hoursSinceSync>=6){handleSync();}},[]);
-useEffect(()=>{const patterns=['GROSS CR INTEREST','INTEREST CREDIT','CR INTEREST'];setSyncedTransactions(prev=>prev.map(t=>{const desc=(t.description||'').toUpperCase();if(patterns.some(p=>desc.includes(p))){return{...t,amount:Math.abs(t.amount),ledgerlyType:'income',ledgerlyCategory:'Investment Returns',needsReview:false};}return t;}));},[]);
+useEffect(()=>{if(localStorage.getItem('ft_migration_interestcredit'))return;localStorage.setItem('ft_migration_interestcredit','1');const patterns=['GROSS CR INTEREST','INTEREST CREDIT','CR INTEREST'];setSyncedTransactions(prev=>prev.map(t=>{const desc=(t.description||'').toUpperCase();if(patterns.some(p=>desc.includes(p))){return{...t,amount:Math.abs(t.amount),ledgerlyType:'income',ledgerlyCategory:'Investment Returns',needsReview:false};}return t;}));},[]);
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Food'||t.ledgerlyCategory==='Food & Drink'?{...t,ledgerlyCategory:'Groceries'}:t));},[]);
 useEffect(()=>{setEntries(prev=>prev.map(e=>e.category==='Food'?{...e,category:'Groceries'}:e));},[]);
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Dining Out'?{...t,ledgerlyCategory:'Eating & Drinking Out'}:t));setEntries(prev=>prev.map(e=>e.category==='Dining Out'?{...e,category:'Eating & Drinking Out'}:e));},[]);
 useEffect(()=>{const ID_MAP={'acc_cmp10amt5000002jy6g9lbdzw':'acc_cmp6ij34i002i02jp6ym1f040','acc_cmp10amtq000102jyg87s1g5v':'acc_cmp6ij356002o02jpfo8jee7t','acc_cmp10amut000202jy57yv6lxu':'acc_cmp6ij34p002k02jp28m57k9k','acc_cmp10amvb000302jyeonj9pi4':'acc_cmp6ij35b002q02jp3a0qgbs3','acc_cmp10amvd000402jyhyhsb873':'acc_cmp6ij34y002m02jpa4g4expy'};setSyncedTransactions(prev=>prev.map(t=>ID_MAP[t.account]?{...t,account:ID_MAP[t.account]}:t));},[]);
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_debtrepay'))return;
-const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!AKAHU_ACCOUNTS[l.akahuAccountId]).map(l=>l.akahuAccountId));
+const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId).map(l=>l.akahuAccountId));
 setSyncedTransactions(prev=>{
 const migrated=prev.map(t=>liabilityAccountIds.has(t.account)&&t.amount>0&&t.ledgerlyType==='income'?{...t,ledgerlyCategory:'Debt Repayment',ledgerlyType:'expense',isDebtRepayment:true,needsReview:false}:t);
 const removeIds=new Set();
@@ -3150,15 +3145,18 @@ return migrated.filter(t=>!removeIds.has(t.id));
 });
 localStorage.setItem('ft_migration_debtrepay','true');
 },[]);
+// One-off: transfers whose legs arrived in different syncs were never paired. Remove plain legs now.
 useEffect(()=>{
-if(localStorage.getItem('ft_migration_accountmap'))return;
-localStorage.setItem('ft_migration_accountmap','1');
-setAkahuAccountMap(prev=>{
-const seeded={...prev};
-Object.entries(AKAHU_ACCOUNTS).forEach(([id,cfg])=>{if(!seeded[id])seeded[id]=cfg;});
-return seeded;
+if(localStorage.getItem('ft_migration_crosssyncpair'))return;
+localStorage.setItem('ft_migration_crosssyncpair','1');
+setSyncedTransactions(prev=>{
+const{removeIds,funded}=findTransferPairs(prev,akahuAccountMap);
+const drop=new Set(prev.filter(t=>removeIds.has(t.id)&&!isSpecialLeg(t)).map(t=>t.id));
+console.log(`[migration] crosssyncpair: removed ${drop.size} unpaired transfer leg${drop.size===1?'':'s'}`);
+return prev.filter(t=>!drop.has(t.id)).map(t=>funded[t.id]&&!t.fundedFromTreat?{...t,fundedFromTreat:funded[t.id]}:t);
 });
 },[]);
+
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_mortgageportions'))return;
 localStorage.setItem('ft_migration_mortgageportions','1');
@@ -3229,13 +3227,20 @@ setMortgagePortions(prev=>prev.map(p=>{if(!p.akahuAccountId)return p;const bal=(
 const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
 const incoming=(txData.items||[]).map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
 const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
-const fingerprintDeduped=dedupeAndMatchTransfers(processed,updatedAccountMap);
 const newTxsForPmt=[];
+const windowKey=startDate?dateKey(startDate):null;
 setSyncedTransactions(prev=>{
 const existingIds=new Set(prev.map(t=>t.id));
-const newTxs=fingerprintDeduped.filter(t=>!existingIds.has(t.id));
+const incomingNew=processed.filter(t=>!existingIds.has(t.id));
+// Pair across syncs: stored legs from the fetch window plus the new ones, so a leg stored
+// in an earlier sync can still meet its partner. Stored special/userEdited legs are never removed.
+const storedWindow=prev.filter(t=>!windowKey||t.date>=windowKey);
+const{removeIds,funded}=findTransferPairs([...storedWindow,...incomingNew],updatedAccountMap);
+const kept=prev.filter(t=>!(removeIds.has(t.id)&&!isSpecialLeg(t))).map(t=>funded[t.id]&&!t.fundedFromTreat?{...t,fundedFromTreat:funded[t.id]}:t);
+const seen=new Set(processed.filter(t=>existingIds.has(t.id)).map(txFingerprint));
+const newTxs=incomingNew.filter(t=>!removeIds.has(t.id)).map(t=>funded[t.id]?{...t,fundedFromTreat:funded[t.id]}:t).filter(t=>{const k=txFingerprint(t);if(seen.has(k))return false;seen.add(k);return true;});
 newTxsForPmt.push(...newTxs);
-return [...prev,...newTxs];
+return [...kept,...newTxs];
 });
 if(newTxsForPmt.length>0){
 setUpcomingPayments(prev=>prev.map(p=>{
@@ -3248,7 +3253,7 @@ return daysDiff<=5&&amtDiff<=0.1;
 });
 if(!match)return p;
 if(p.recur==='One-off')return null;
-return{...p,dueDate:advanceDueDate(next,p.recur)};
+const anchor=p.anchorDate||p.dueDate;return{...p,anchorDate:anchor,dueDate:advanceDueDate(next,p.recur,anchor)};
 }).filter(Boolean));
 }
 setLastSynced(new Date().toISOString());
@@ -3364,8 +3369,10 @@ const displayRatioExpAmt=actualsMode&&hasActualData?actualTrueExp:displayTrueExp
 const displayRatioSavAmt=actualsMode&&hasActualData?actualSavingsAmt:savingsTotal;
 const displayLeftOver=displayRatioIncome-displayRatioExpAmt-displayRatioSavAmt-displayFreedomAmt;
 const displayLeftOverPct=displayRatioIncome>0?displayLeftOver/displayRatioIncome*100:0;
-const displayStatusColor=displayRatio<60?C.green:displayRatio<85?C.amber:C.red;
-const displayStatusLabel=displayRatio<60?"Healthy":displayRatio<85?"Moderate":"Over-stretched";
+const displayStatusColor=displayRatio<=60?C.green:displayRatio<=75?C.amber:C.red;
+const displayStatusLabel=displayRatio<=60?"Healthy":displayRatio<=75?"Watch":"Over-stretched";
+// Net Balance: green at or above zero, amber if short by under 5% of the period's income, red beyond.
+const balanceTone=displayBalance>=0?"good":Math.abs(displayBalance)<0.05*Math.max(0,displayIncomeFigure)?"warn":"bad";
 const periodLabel=PERIODS.find(p=>p.key===displayPeriod).label;
 const handleDelete=id=>setEntries(prev=>prev.filter(e=>e.id!==id));
 const handleEdit=updated=>setEntries(prev=>prev.map(e=>e.id===updated.id?updated:e));
@@ -3447,14 +3454,14 @@ return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",
 {[
 {label:`${periodLabel} Income${isEstimate?" (est.)":""}`,value:fmt(displayIncomeFigure),color:C.green,scenario:scenarioMode&&!!scenarioDelta.income,sub:[displayKs.total>0?`+${fmt(displayKs.total)} KiwiSaver`:null,threePayMonth?"3-pay month":null].filter(Boolean).join(" · ")||undefined},
 {label:`${periodLabel} Outgoings${isEstimate?" (est.)":""}`,value:fmt(displayExpensesFigure),color:C.red,scenario:scenarioMode&&!!scenarioDelta.expenses,note:pace&&hasActualData?{text:`Day ${pace.day} of ${pace.length} · ${fmt(pace.spent)} spent · usually ${fmt(pace.usual)} by now`,color:pace.color}:null},
-{label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:displayBalance>=0?C.green:displayBalance>=-200?C.amber:C.red,scenario:scenarioMode,highlight:true},
+{label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:balanceTone==='good'?C.green:balanceTone==='warn'?C.amber:C.red,scenario:scenarioMode,highlight:true},
 {label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low"},
 {label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:`${displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"}${kiwisaverCfg.enabled?" · incl. KiwiSaver":""}`},
 {label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:fmt(displayHomeEquity)},
 ].map(c=>(
 <StatCard key={c.label} label={c.label} value={c.value} color={c.color} sub={c.sub} note={c.note}
-bg={c.scenario?"rgba(167,139,250,.2)":c.highlight?(displayBalance>=0?"rgba(110,231,183,.08)":displayBalance>=-200?"rgba(251,191,36,.08)":"rgba(251,113,133,.08)"):C.card}
-border={c.scenario?"rgba(167,139,250,.7)":c.highlight?(displayBalance>=0?"rgba(110,231,183,.2)":displayBalance>=-200?"rgba(251,191,36,.2)":"rgba(251,113,133,.2)"):C.border}
+bg={c.scenario?"rgba(167,139,250,.2)":c.highlight?(balanceTone==="good"?"rgba(110,231,183,.08)":balanceTone==="warn"?"rgba(251,191,36,.08)":"rgba(251,113,133,.08)"):C.card}
+border={c.scenario?"rgba(167,139,250,.7)":c.highlight?(balanceTone==="good"?"rgba(110,231,183,.2)":balanceTone==="warn"?"rgba(251,191,36,.2)":"rgba(251,113,133,.2)"):C.border}
 labelColor={c.scenario?C.purple:C.t3}/>
 ))}
 </div>
@@ -3483,7 +3490,7 @@ labelColor={c.scenario?C.purple:C.t3}/>
 <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:C.t3,marginBottom:8}}>
 <span>{fmtN(displayRatio)}% expenses</span>
 {displaySavingsRatio>0&&<span style={{color:"rgba(6,182,212,.8)"}}>+{fmtN(displaySavingsRatio)}% savings</span>}
-<span>Target: &lt;75%</span>
+<span>Target: under 75%</span>
 </div>
 <div style={{fontSize:12,marginBottom:10,color:displayLeftOver<0?C.red:C.t2}}>Left over: <span style={{fontFamily:F.mono,fontWeight:600}}>{displayLeftOver<0?"−":""}{fmt(displayLeftOver)}</span> ({displayLeftOver<0?"−":""}{fmtN(Math.abs(displayLeftOverPct))}%)</div>
 {pace&&hasActualData&&<div style={{fontSize:11,marginTop:-6,marginBottom:10,color:pace.projectedLeftOver<0?C.red:C.t3}}>On track to finish with <span style={{fontFamily:F.mono,fontWeight:600}}>{pace.projectedLeftOver<0?"−":""}{fmt(pace.projectedLeftOver)}</span> <span style={{color:C.t5}}>(based on your last {pace.periods} {PWORD[displayPeriod]}{pace.periods===1?"":"s"})</span></div>}
