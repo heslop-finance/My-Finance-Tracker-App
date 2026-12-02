@@ -130,6 +130,25 @@ if(!pp.total)return{...pp,total:0};
 const mult=actuals?txs.filter(isSalaryTx).length:periodAmt({amount:1,recur:KS_RECUR[cfg.payFrequency]||"Fortnightly"},pDays);
 return{employee:pp.employee*mult,employer:pp.employer*mult,govt:pp.govt*mult,total:pp.total*mult};
 }
+// ── Home equity: split stored mortgage repayments into interest and principal ──
+// interest = current balance × current rate ÷ 365 × days since that account's previous repayment (14 if none).
+function principalFromRepayments(transactions,portions,loanCfg){
+const byAccount={};
+portions.forEach(p=>{if(p.akahuAccountId)byAccount[p.akahuAccountId]=portionTodayState(p,loanCfg);});
+const out=[];
+const groups={};
+transactions.forEach(t=>{if(t.isDebtRepayment&&byAccount[t.account])(groups[t.account]=groups[t.account]||[]).push(t);});
+Object.entries(groups).forEach(([acc,txs])=>{
+const st=byAccount[acc];
+txs.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach((t,i,arr)=>{
+const days=i>0?Math.round((parseDt(t.date)-parseDt(arr[i-1].date))/86400000):14;
+const amount=Math.abs(t.amount);
+const interest=st.balance*(st.currentRate/100)/365*days;
+out.push({tx:t,date:t.date,account:acc,amount,days,interest,principal:Math.max(0,amount-interest)});
+});
+});
+return out;
+}
 const dayMatchesClamped=(d,start)=>{
 const lastDay=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
 return d.getDate()===Math.min(start.getDate(),lastDay);
@@ -3142,7 +3161,7 @@ const expByCategory=useMemo(()=>{const map={};entries.filter(e=>e.type==="expens
 const incByCategory=useMemo(()=>{const map={};entries.filter(e=>e.type==="income"&&e.recur!=="One-off").forEach(e=>{map[e.category]=(map[e.category]||0)+periodAmt(e,pDays);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[entries,pDays]);
 const ksBudget=useMemo(()=>ksForPeriod(kiwisaverCfg,{pDays}),[kiwisaverCfg,pDays]);
 const grossedIncome=totalIncome+ksBudget.total;
-const savingsRate=useMemo(()=>grossedIncome<=0?0:Math.min(100,(savingsTotal/grossedIncome)*100),[savingsTotal,grossedIncome]);
+const savingsRate=useMemo(()=>totalIncome<=0?0:Math.min(100,(savingsTotal/totalIncome)*100),[savingsTotal,totalIncome]);
 const freedomRate=useMemo(()=>grossedIncome<=0?0:Math.min(100,((freedomTotal+ksBudget.total)/grossedIncome)*100),[freedomTotal,ksBudget,grossedIncome]);
 const periodTransactions=useMemo(()=>actualsMode?getTransactionsForPeriod(syncedTransactions,displayPeriod):[],[actualsMode,syncedTransactions,displayPeriod]);
 const actualIncome=useMemo(()=>periodTransactions.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
@@ -3152,7 +3171,7 @@ const actualFreedomAmt=useMemo(()=>periodTransactions.filter(t=>INVEST_CATS.has(
 const actualExpenses=actualTrueExp+actualSavingsAmt+actualFreedomAmt;
 const ksActual=useMemo(()=>ksForPeriod(kiwisaverCfg,{actuals:true,txs:periodTransactions}),[kiwisaverCfg,periodTransactions]);
 const actualGrossedIncome=actualIncome+ksActual.total;
-const actualSavingsRate=actualGrossedIncome>0?Math.min(100,(actualSavingsAmt/actualGrossedIncome)*100):0;
+const actualSavingsRate=actualIncome>0?Math.min(100,(actualSavingsAmt/actualIncome)*100):0;
 const actualFreedomRate=actualGrossedIncome>0?Math.min(100,((actualFreedomAmt+ksActual.total)/actualGrossedIncome)*100):0;
 const actualByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')).forEach(t=>{const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const actualIncByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='income').forEach(t=>{const c=t.ledgerlyCategory||'Other Income';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
@@ -3163,15 +3182,25 @@ const displayExpensesFigure=actualsMode&&hasActualData?actualExpenses:(scenarioM
 const displayBalance=actualsMode&&hasActualData?actualIncome-actualExpenses:(scenarioMode?scenarioBalance:balance);
 const displaySavingsRate=actualsMode&&hasActualData?actualSavingsRate:savingsRate;
 const displayFreedomRate=actualsMode&&hasActualData?actualFreedomRate:freedomRate;
+const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mortgagePortions,mortgageLoanCfg),[syncedTransactions,mortgagePortions,mortgageLoanCfg]);
+const actualHomeEquity=useMemo(()=>{const start=dateKey(getPeriodStart(displayPeriod));return repaymentSplits.filter(r=>r.date>=start&&r.date<=todayStr).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,displayPeriod]);
+const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg);if(!st.balance||!st.scheduledPayment)return s;return s+Math.max(0,periodAmt({amount:st.scheduledPayment,recur:"Monthly"},pDays)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,pDays]);
+const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
+const homeEquityBase=actualsMode&&hasActualData?actualIncome:totalIncome;
+const displayHomeEquityRate=homeEquityBase>0?displayHomeEquity/homeEquityBase*100:0;
 const combinedExpCategories=useMemo(()=>{const all=new Set([...expByCategory.map(([c])=>c),...actualByCategory.map(([c])=>c)]);return[...all].map(c=>({cat:c,budgetAmt:expByCategory.find(([x])=>x===c)?.[1]||0,actualAmt:actualByCategory.find(([x])=>x===c)?.[1]||0})).sort((a,b)=>b.actualAmt-a.actualAmt||b.budgetAmt-a.budgetAmt);},[expByCategory,actualByCategory]);
 const combinedIncCategories=useMemo(()=>{const all=new Set([...incByCategory.map(([c])=>c),...actualIncByCategory.map(([c])=>c)]);return[...all].map(c=>({cat:c,budgetAmt:incByCategory.find(([x])=>x===c)?.[1]||0,actualAmt:actualIncByCategory.find(([x])=>x===c)?.[1]||0})).sort((a,b)=>b.actualAmt-a.actualAmt||b.budgetAmt-a.budgetAmt);},[incByCategory,actualIncByCategory]);
 const displayKs=actualsMode&&hasActualData?ksActual:ksBudget;
-const displayFreedomAmt=(actualsMode&&hasActualData?actualFreedomAmt:freedomTotal)+displayKs.total;
-// Grossed-up base (take-home + KiwiSaver) shared by Savings Rate, Freedom Rate and Expense Ratio.
-const displayRatioIncome=(actualsMode&&hasActualData?actualIncome:displayIncome)+displayKs.total;
+// Expense Ratio is cash-based on take-home income; KiwiSaver only feeds Freedom Rate.
+const displayFreedomAmt=actualsMode&&hasActualData?actualFreedomAmt:freedomTotal;
+const displayRatioIncome=actualsMode&&hasActualData?actualIncome:displayIncome;
 const displayRatio=displayRatioIncome>0?(actualsMode&&hasActualData?actualTrueExp:displayTrueExp)/displayRatioIncome*100:0;
 const displaySavingsRatio=displayRatioIncome>0?(actualsMode&&hasActualData?actualSavingsAmt:savingsTotal)/displayRatioIncome*100:0;
 const displayFreedomRatio=displayRatioIncome>0?displayFreedomAmt/displayRatioIncome*100:0;
+const displayRatioExpAmt=actualsMode&&hasActualData?actualTrueExp:displayTrueExp;
+const displayRatioSavAmt=actualsMode&&hasActualData?actualSavingsAmt:savingsTotal;
+const displayLeftOver=displayRatioIncome-displayRatioExpAmt-displayRatioSavAmt-displayFreedomAmt;
+const displayLeftOverPct=displayRatioIncome>0?displayLeftOver/displayRatioIncome*100:0;
 const displayStatusColor=displayRatio<60?C.green:displayRatio<85?C.amber:C.red;
 const displayStatusLabel=displayRatio<60?"Healthy":displayRatio<85?"Moderate":"Over-stretched";
 const periodLabel=PERIODS.find(p=>p.key===displayPeriod).label;
@@ -3251,7 +3280,8 @@ return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",
 {label:`${periodLabel} Outgoings${isEstimate?" (est.)":""}`,value:fmt(displayExpensesFigure),color:C.red,scenario:scenarioMode&&!!scenarioDelta.expenses},
 {label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:displayBalance>=0?C.green:displayBalance>=-200?C.amber:C.red,scenario:scenarioMode,highlight:true},
 {label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low"},
-{label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"},
+{label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:`${displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"}${kiwisaverCfg.enabled?" · incl. KiwiSaver":""}`},
+{label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:fmt(displayHomeEquity)},
 ].map(c=>(
 <StatCard key={c.label} label={c.label} value={c.value} color={c.color} sub={c.sub}
 bg={c.scenario?"rgba(167,139,250,.2)":c.highlight?(displayBalance>=0?"rgba(110,231,183,.08)":displayBalance>=-200?"rgba(251,191,36,.08)":"rgba(251,113,133,.08)"):C.card}
@@ -3285,10 +3315,11 @@ labelColor={c.scenario?C.purple:C.t3}/>
 {displaySavingsRatio>0&&<span style={{color:"rgba(6,182,212,.8)"}}>+{fmtN(displaySavingsRatio)}% savings</span>}
 <span>Target: &lt;75%</span>
 </div>
+<div style={{fontSize:12,marginBottom:10,color:displayLeftOver<0?C.red:C.t2}}>Left over: <span style={{fontFamily:F.mono,fontWeight:600}}>{displayLeftOver<0?"−":""}{fmt(displayLeftOver)}</span> ({displayLeftOver<0?"−":""}{fmtN(Math.abs(displayLeftOverPct))}%)</div>
 <div style={{display:"flex",gap:12,fontSize:11,flexWrap:"wrap"}}>
-<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:displayStatusColor}}/><span style={{color:C.t3}}>Expenses ({fmt(actualsMode&&hasActualData?actualTrueExp:displayTrueExp)})</span></div>
-{displaySavingsRatio>0&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:"rgba(6,182,212,.6)"}}/><span style={{color:C.t3}}>Savings ({fmt(actualsMode&&hasActualData?actualSavingsAmt:savingsTotal)})</span></div>}
-{displayFreedomRatio>0&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:C.purple,opacity:.75}}/><span style={{color:C.t3}}>Freedom ({displayKs.total>0?`incl. KiwiSaver ${fmt(displayKs.total)}`:fmt(displayFreedomAmt)})</span></div>}
+<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:displayStatusColor}}/><span style={{color:C.t3}}>Expenses ({fmt(displayRatioExpAmt)})</span></div>
+{displaySavingsRatio>0&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:"rgba(6,182,212,.6)"}}/><span style={{color:C.t3}}>Savings ({fmt(displayRatioSavAmt)})</span></div>}
+{displayFreedomRatio>0&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:C.purple,opacity:.75}}/><span style={{color:C.t3}}>Investments ({fmt(displayFreedomAmt)})</span></div>}
 </div>
 </>);})()}
 </div>
