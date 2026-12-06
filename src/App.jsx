@@ -85,6 +85,9 @@ function getTransactionsForPeriod(transactions,range){
 const startStr=dateKey(range.start),endStr=dateKey(range.end);
 return transactions.filter(t=>t.date>=startStr&&t.date<=endStr);
 }
+// Money leaving the user's accounts (daily chart, calendar): hides transfers into savings and sinking
+// funds, and a loan repayment already shown as its sinking-fund payout.
+const isOutflowTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit&&!t.linkedPayoutId;
 const isTrueExpTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 const fmtRangeDay=d=>`${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`;
 // Paydays on the fortnightly cycle that fall in a given month.
@@ -609,7 +612,7 @@ const filteredEntries=useMemo(()=>catFilter==="All Expenses"?allExpEntries:allEx
 const stackCats=useMemo(()=>{
 const fromEntries=[...new Set(allExpEntries.map(e=>e.category))];
 if(!actualsMode)return fromEntries;
-const fromTransactions=[...new Set(syncedTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit).map(t=>t.ledgerlyCategory).filter(Boolean))];
+const fromTransactions=[...new Set(syncedTransactions.filter(t=>isOutflowTx(t)).map(t=>t.ledgerlyCategory).filter(Boolean))];
 return[...new Set([...fromEntries,...fromTransactions])];
 },[allExpEntries,actualsMode,syncedTransactions]);
 const bars=useMemo(()=>{
@@ -624,7 +627,7 @@ const y=earliest+i;
 const isFuture=y>currentYear;
 const bycat={};stackCats.forEach(c=>{bycat[c]=0;});
 if(!isFuture){
-syncedTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit&&t.date.startsWith(String(y))&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).forEach(t=>{const c=t.ledgerlyCategory||'Other';bycat[c]=(bycat[c]||0)+Math.abs(t.amount);});
+syncedTransactions.filter(t=>isOutflowTx(t)&&t.date.startsWith(String(y))&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).forEach(t=>{const c=t.ledgerlyCategory||'Other';bycat[c]=(bycat[c]||0)+Math.abs(t.amount);});
 }
 const val=Object.values(bycat).reduce((s,v)=>s+v,0);
 return{label:String(y),val,bycat,isFuture};
@@ -646,7 +649,7 @@ if(isYearly){
 if(actualsMode){
 return Array.from({length:12},(_,m)=>{
 const bycat={};stackCats.forEach(c=>{bycat[c]=0;});
-syncedTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).forEach(t=>{
+syncedTransactions.filter(t=>isOutflowTx(t)&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).forEach(t=>{
 const td=parseDt(t.date);
 if(td.getFullYear()===now.getFullYear()&&td.getMonth()===m){const c=t.ledgerlyCategory||'Other';bycat[c]=(bycat[c]||0)+Math.abs(t.amount);}
 });
@@ -670,7 +673,7 @@ return Array.from({length:days},(_,di)=>{
 const d=new Date(start);d.setDate(d.getDate()+di);
 const dStr=dateKey(d);
 const bycat={};stackCats.forEach(c=>{bycat[c]=0;});
-syncedTransactions.filter(t=>t.date===dStr&&t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).forEach(t=>{const c=t.ledgerlyCategory||'Other';bycat[c]=(bycat[c]||0)+Math.abs(t.amount);});
+syncedTransactions.filter(t=>t.date===dStr&&isOutflowTx(t)&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).forEach(t=>{const c=t.ledgerlyCategory||'Other';bycat[c]=(bycat[c]||0)+Math.abs(t.amount);});
 const val=Object.values(bycat).reduce((s,v)=>s+v,0);
 return{label:pad(d.getDate()),val,bycat,isFuture:false,date:d};
 });
@@ -694,7 +697,7 @@ const pDays=PERIODS.find(p=>p.key===displayPeriod)?.days||30.44;
 if(actualsMode){
 const oneYearAgo=new Date();oneYearAgo.setFullYear(oneYearAgo.getFullYear()-1);
 const oneYearAgoStr=dateKey(oneYearAgo);
-const total=syncedTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit&&t.date>oneYearAgoStr&&t.date<=todayStr&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).reduce((s,t)=>s+Math.abs(t.amount),0);
+const total=syncedTransactions.filter(t=>isOutflowTx(t)&&t.date>oneYearAgoStr&&t.date<=todayStr&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).reduce((s,t)=>s+Math.abs(t.amount),0);
 return total*(pDays/365);
 }
 const from=new Date();from.setFullYear(from.getFullYear()-1);
@@ -731,9 +734,7 @@ const startStr=dateKey(start);
 const totalDays=isYearly?12:bars.length;
 const remainingDays=Math.max(0,totalDays-(isYearly?monthsElapsed:daysElapsed));
 const periodTxns=syncedTransactions.filter(t=>
-t.ledgerlyType==='expense'&&
-!t.isSavingsDeposit&&
-!t.isSinkingFundDeposit&&
+isOutflowTx(t)&&
 t.date>=startStr&&
 t.date<=todayStr&&
 (catFilter==='All Expenses'||t.ledgerlyCategory===catFilter)
@@ -977,7 +978,7 @@ if(actualsMode){
 syncedTransactions.filter(t=>t.date.startsWith(String(y))).forEach(t=>{
 if(t.ledgerlyType==='income')inc+=Math.abs(t.amount);
 else if(t.isSavingsDeposit)sav+=Math.abs(t.amount);
-else if(t.ledgerlyType==='expense'&&!t.isSinkingFundDeposit)exp+=Math.abs(t.amount);
+else if(isOutflowTx(t))exp+=Math.abs(t.amount);
 });
 }else{
 datesInRange(new Date(y,0,1),new Date(y,11,31)).forEach(d=>{
@@ -1036,13 +1037,13 @@ return(
 const yStr=String(selYearData.year);
 const yTxns=syncedTransactions.filter(t=>t.date.startsWith(yStr));
 const yInc=yTxns.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0);
-const yExp=yTxns.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit).reduce((s,t)=>s+Math.abs(t.amount),0);
+const yExp=yTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 const ySav=yTxns.filter(t=>t.isSavingsDeposit).reduce((s,t)=>s+Math.abs(t.amount),0);
 const monthRows=Array.from({length:12},(_,m)=>{
 const mStr=`${yStr}-${pad(m+1)}`;
 const mTxns=yTxns.filter(t=>t.date.startsWith(mStr));
 const mInc=mTxns.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0);
-const mExp=mTxns.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit).reduce((s,t)=>s+Math.abs(t.amount),0);
+const mExp=mTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 return{m,mInc,mExp,hasTxns:mTxns.length>0};
 });
 return(<>
@@ -1126,7 +1127,7 @@ if(actualsMode){
 const mStr=`${calYear}-${pad(m+1)}`;
 syncedTransactions.filter(t=>t.date.startsWith(mStr)).forEach(t=>{
 if(t.ledgerlyType==='income')inc+=Math.abs(t.amount);
-else if(t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit)exp+=Math.abs(t.amount);
+else if(isOutflowTx(t))exp+=Math.abs(t.amount);
 });
 }else{
 datesInRange(from,to).forEach(d=>{inc+=dailyTotal(entries,d,"income");exp+=dailyTotal(entries,d,"expense");});
@@ -1152,7 +1153,7 @@ return(
 const mStr=`${calYear}-${pad(selMonth+1)}`;
 const mTxns=syncedTransactions.filter(t=>t.date.startsWith(mStr));
 const incTxns=mTxns.filter(t=>t.ledgerlyType==='income');
-const expTxns=mTxns.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit);
+const expTxns=mTxns.filter(t=>isOutflowTx(t));
 const savTxns=mTxns.filter(t=>t.isSavingsDeposit);
 const totalIn=incTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
 const totalOut=expTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
@@ -1252,7 +1253,7 @@ const dStr=dateKey(date);
 const isFutureDate=date>today;
 const dayTxns=actualsMode&&!isFutureDate?syncedTransactions.filter(t=>t.date===dStr):null;
 const inc=actualsMode&&!isFutureDate?dayTxns.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'income');
-const exp=actualsMode&&!isFutureDate?dayTxns.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit).reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'expense');
+const exp=actualsMode&&!isFutureDate?dayTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'expense');
 const isToday=dateKey(date)===todayStr;
 const isSel=sel&&dateKey(date)===dateKey(sel);
 const hasAct=inc>0||exp>0;
@@ -1282,7 +1283,7 @@ style={{background:isSel?"rgba(110,231,183,.18)":isToday?"rgba(110,231,183,.08)"
 const dStr=dateKey(sel);
 const dayTxns=syncedTransactions.filter(t=>t.date===dStr);
 const incTxns=dayTxns.filter(t=>t.ledgerlyType==='income');
-const expTxns=dayTxns.filter(t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit);
+const expTxns=dayTxns.filter(t=>isOutflowTx(t));
 const savTxns=dayTxns.filter(t=>t.isSavingsDeposit);
 const totalIn=incTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
 const totalOut=expTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
@@ -3169,6 +3170,7 @@ style={{background:t.needsReview?"rgba(251,191,36,.06)":C.bg,border:`1px solid $
 <div style={{fontSize:10,color:C.t3,marginTop:2,display:"flex",gap:8,alignItems:"center"}}>
 <span>{t.date}</span><span>·</span><span>{accountName}</span><span>·</span>
 <span style={{color:catColor}}>{t.ledgerlyCategory}</span>
+{t.linkedRepaymentId&&<span style={{background:"rgba(6,182,212,.12)",color:C.cyan,borderRadius:4,padding:"1px 5px",fontSize:9,fontWeight:700}}>→ {akahuAccountMap[t.linkedLoanAccount]?.name||'loan'}</span>}
 {t.needsReview&&<span style={{background:"rgba(251,191,36,.15)",color:C.amber,borderRadius:4,padding:"1px 5px",fontSize:9,fontWeight:700}}>Review</span>}
 </div>
 </div>
@@ -3279,6 +3281,49 @@ const NEVER_TRANSFER_TYPES=new Set(['EFTPOS','DIRECT DEBIT','PAYMENT','ATM','CRE
 function canBeTransferLeg(t){
 return !NEVER_TRANSFER_TYPES.has((t.type||'').toUpperCase());
 }
+// ── SINKING FUND → LOAN REPAYMENTS ──
+// A sinking fund paying a home loan shows up twice: the payout leaving the fund and the repayment
+// arriving on the loan. Pair them one-to-one (same amount, dates within a day, any type or time gap;
+// closest timestamp first). The repayment stays for Home Equity but is hidden as spending.
+const txWhen=t=>t.timestamp?new Date(t.timestamp).getTime():parseDt(t.date).getTime();
+const isLinkedLeg=t=>!!(t.linkedPayoutId||t.linkedRepaymentId);
+function matchSinkingLoanPairs(txns){
+const payouts=txns.filter(t=>t.isSinkingFundPayout&&t.amount<0&&!t.linkedRepaymentId);
+const repays=txns.filter(t=>t.isDebtRepayment&&t.amount>0&&!t.linkedPayoutId);
+const cands=[];
+repays.forEach(r=>payouts.forEach(p=>{
+if(Math.round(Math.abs(r.amount)*100)!==Math.round(Math.abs(p.amount)*100))return;
+if(Math.abs(daysBetween(parseDt(p.date),parseDt(r.date)))>1)return;
+cands.push({r,p,diff:Math.abs(txWhen(r)-txWhen(p))});
+}));
+cands.sort((a,b)=>a.diff-b.diff);
+const usedR=new Set(),usedP=new Set(),links=[];
+cands.forEach(c=>{if(usedR.has(c.r.id)||usedP.has(c.p.id))return;usedR.add(c.r.id);usedP.add(c.p.id);links.push({repaymentId:c.r.id,payoutId:c.p.id,loanAccount:c.r.account});});
+return links;
+}
+function applySinkingLoanLinks(txns,links){
+if(!links.length)return txns;
+const byR={},byP={};links.forEach(l=>{byR[l.repaymentId]=l;byP[l.payoutId]=l;});
+return txns.map(t=>byR[t.id]?{...t,fundedFromTreat:'sinking',linkedPayoutId:byR[t.id].payoutId}:byP[t.id]?{...t,linkedRepaymentId:byP[t.id].repaymentId,linkedLoanAccount:byP[t.id].loanAccount}:t);
+}
+// Diagnostic: why the general transfer matcher never paired these legs.
+function diagnoseLoanRepayments(txns,accountMap,dayKey){
+const day=parseDt(dayKey);const near=t=>Math.abs(daysBetween(parseDt(t.date),day))<=1;
+const repays=txns.filter(t=>t.isDebtRepayment&&near(t)),payouts=txns.filter(t=>t.isSinkingFundPayout&&near(t));
+if(!repays.length&&!payouts.length)return null;
+const leg=t=>({id:t.id,account:`${accountMap[t.account]?.name||'?'} (${t.account})`,type:t.type||'(none)',timestamp:t.timestamp||'(none)',date:t.date,amount:t.amount,description:t.description,category:t.ledgerlyCategory});
+const rows=repays.map(r=>{const p=payouts.find(x=>Math.round(Math.abs(x.amount)*100)===Math.round(Math.abs(r.amount)*100));
+if(!p)return{repayment:leg(r),payout:null,reasons:['no payout with the same amount within a day']};
+const reasons=[];
+if(!canBeTransferLeg(r))reasons.push(`repayment type ${r.type} is in NEVER_TRANSFER_TYPES`);
+if(!canBeTransferLeg(p))reasons.push(`payout type ${p.type} is in NEVER_TRANSFER_TYPES`);
+const mins=Math.abs(txWhen(r)-txWhen(p))/60000;if(mins>5)reasons.push(`${mins.toFixed(0)} minutes apart (limit 5)`);
+if(!accountMap[r.account])reasons.push('loan account not in the account map');
+if(!accountMap[p.account])reasons.push('sinking fund account not in the account map');
+if(!reasons.length)reasons.push('would match, but the old rule removes the plain payout leg and keeps the repayment as spending');
+return{repayment:leg(r),payout:leg(p),reasons};});
+return rows;
+}
 // Special legs carry meaning of their own and are never removed as transfers; their partner is.
 const isSpecialLeg=t=>!!(t.isDebtRepayment||t.isSavingsDeposit||t.isSinkingFundDeposit||t.userEdited);
 // Pair transfer legs (same amount, opposite sign, two own accounts, within 5 minutes).
@@ -3287,10 +3332,10 @@ const isSpecialLeg=t=>!!(t.isDebtRepayment||t.isSavingsDeposit||t.isSinkingFundD
 function findTransferPairs(txns,updatedAccountMap){
 const removeIds=new Set(),paired=new Set(),funded={};
 txns.forEach((a,ai)=>{
-if(paired.has(a.id)||!canBeTransferLeg(a))return;
+if(paired.has(a.id)||!canBeTransferLeg(a)||isLinkedLeg(a))return;
 let best=null,bestDiff=Infinity;
 txns.forEach((b,bi)=>{
-if(ai===bi||paired.has(b.id))return;
+if(ai===bi||paired.has(b.id)||isLinkedLeg(b))return;
 if(a.account===b.account)return;
 if(!canBeTransferLeg(b))return;
 const absAmountMatch=Math.abs(a.amount)===Math.abs(b.amount);
@@ -3707,6 +3752,14 @@ return migrated.filter(t=>!removeIds.has(t.id));
 });
 localStorage.setItem('ft_migration_debtrepay','true');
 },[]);
+// Diagnostic for the 3 Dec 2026 sinking-fund mortgage repayments (see console).
+useEffect(()=>{const rows=diagnoseLoanRepayments(syncedTransactions,akahuAccountMap,'2026-12-03');if(rows&&rows.length){console.groupCollapsed(`[diagnostic] 3 Dec 2026 loan repayments: ${rows.length}`);rows.forEach(r=>{console.log('repayment',r.repayment);console.log('payout',r.payout);console.log('old matcher:',r.reasons.join('; '));});console.groupEnd();}},[]);
+// One-off: pair sinking-fund payouts with the loan repayments they made.
+useEffect(()=>{
+if(localStorage.getItem('ft_migration_sinkingloanpair'))return;
+localStorage.setItem('ft_migration_sinkingloanpair','1');
+setSyncedTransactions(prev=>{const links=matchSinkingLoanPairs(prev);console.log(`[migration] sinkingloanpair: linked ${links.length} repayment${links.length===1?'':'s'} to sinking-fund payouts`);return applySinkingLoanLinks(prev,links);});
+},[]);
 // One-off: transfers whose legs arrived in different syncs were never paired. Remove plain legs now.
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_crosssyncpair'))return;
@@ -3791,9 +3844,12 @@ const incoming=(txData.items||[]).map(t=>{const localDate=localDateFromTimestamp
 const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
 const newTxsForPmt=[];
 const windowKey=startDate?dateKey(startDate):null;
-setSyncedTransactions(prev=>{
-const existingIds=new Set(prev.map(t=>t.id));
-const incomingNew=processed.filter(t=>!existingIds.has(t.id));
+setSyncedTransactions(prev0=>{
+const existingIds=new Set(prev0.map(t=>t.id));
+const incoming0=processed.filter(t=>!existingIds.has(t.id));
+// Sinking fund → loan repayments first, over everything stored plus the new batch.
+const links=matchSinkingLoanPairs([...prev0,...incoming0]);
+const prev=applySinkingLoanLinks(prev0,links),incomingNew=applySinkingLoanLinks(incoming0,links);
 // Pair across syncs: stored legs from the fetch window plus the new ones, so a leg stored
 // in an earlier sync can still meet its partner. Stored special/userEdited legs are never removed.
 const storedWindow=prev.filter(t=>!windowKey||t.date>=windowKey);
@@ -3828,8 +3884,8 @@ if(elapsed<600)await new Promise(res=>setTimeout(res,600-elapsed));
 setSyncing(false);
 }
 }
-const filteredTransactionCount=useMemo(()=>syncedTransactions.filter(t=>{const matchSearch=!txSearch||(t.merchant||t.description||'').toLowerCase().includes(txSearch.toLowerCase());const matchCat=!txCatFilter||t.ledgerlyCategory===txCatFilter;return matchSearch&&matchCat;}).length,[syncedTransactions,txSearch,txCatFilter]);
-const displayedTransactions=useMemo(()=>[...syncedTransactions].filter(t=>{const matchSearch=!txSearch||(t.merchant||t.description||'').toLowerCase().includes(txSearch.toLowerCase());const matchCat=!txCatFilter||t.ledgerlyCategory===txCatFilter;return matchSearch&&matchCat;}).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,txLimit),[syncedTransactions,txSearch,txCatFilter,txLimit]);
+const filteredTransactionCount=useMemo(()=>syncedTransactions.filter(t=>{if(t.linkedPayoutId)return false;const matchSearch=!txSearch||(t.merchant||t.description||'').toLowerCase().includes(txSearch.toLowerCase());const matchCat=!txCatFilter||t.ledgerlyCategory===txCatFilter;return matchSearch&&matchCat;}).length,[syncedTransactions,txSearch,txCatFilter]);
+const displayedTransactions=useMemo(()=>[...syncedTransactions].filter(t=>{if(t.linkedPayoutId)return false;const matchSearch=!txSearch||(t.merchant||t.description||'').toLowerCase().includes(txSearch.toLowerCase());const matchCat=!txCatFilter||t.ledgerlyCategory===txCatFilter;return matchSearch&&matchCat;}).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,txLimit),[syncedTransactions,txSearch,txCatFilter,txLimit]);
 
 // Auto monthly net worth snapshot
 useEffect(()=>{
@@ -3919,6 +3975,7 @@ const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mor
 const actualHomeEquity=useMemo(()=>{const start=dateKey(periodRange.start),end=dateKey(periodRange.end);return repaymentSplits.filter(r=>r.date>=start&&r.date<=end).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,periodRange]);
 const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions,akahuBalances);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,akahuBalances,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
+const noRepaymentsMatched=actualsMode&&hasActualData&&mortgagePortions.length>0&&!repaymentSplits.some(r=>r.date>=dateKey(periodRange.start)&&r.date<=dateKey(periodRange.end));
 const reviewDate=(()=>{const t=parseDt(todayStr);return new Date(t.getFullYear(),t.getMonth()-1,1);})();
 const reviewKey=monthKeyOf(reviewDate);
 const reviewEntry=monthlyReviews.find(r=>r.month===reviewKey);
@@ -4043,7 +4100,7 @@ return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",
 {label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:balanceTone==='good'?C.green:balanceTone==='warn'?C.amber:C.red,scenario:scenarioMode,highlight:true},
 {label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low"},
 {label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:`${displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"}${kiwisaverCfg.enabled?" · incl. KiwiSaver":""}`},
-{label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:fmt(displayHomeEquity)},
+{label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:noRepaymentsMatched?undefined:fmt(displayHomeEquity),note:noRepaymentsMatched?{text:"No mortgage repayments matched: check portion links",color:C.amber}:null},
 ].map(c=>(
 <StatCard key={c.label} label={c.label} value={c.value} color={c.color} sub={c.sub} note={c.note}
 bg={c.scenario?"rgba(167,139,250,.2)":c.highlight?(balanceTone==="good"?"rgba(110,231,183,.08)":balanceTone==="warn"?"rgba(251,191,36,.08)":"rgba(251,113,133,.08)"):C.card}
