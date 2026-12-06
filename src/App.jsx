@@ -474,12 +474,38 @@ const thisYear=parseDt(todayStr).getFullYear();
 return{...base,result,sens,needNow,freedomYear:result.reached?thisYear+result.years:null,coast:coastFI(p,cfgNum(freedomMapCfg.targetAge,0))};
 }
 
+// ── HOME EQUITY HISTORY ESTIMATES ──
+// Before a portion's stored repayments begin (earlier rows were deleted or never synced), estimate the
+// principal in each payment with the mortgage engine at the portion's actual repayment, then scale the
+// estimates so they add up to the principal actually repaid: original − live balance − stored principal.
+// Derived only; no transactions are created.
+function homeEquityEstimates(portions,loanCfg,transactions,repaymentSplits,akahuBalances=[]){
+const out=[];const start=parseDt(loanCfg.startDate),today=parseDt(todayStr);
+portions.forEach(p=>{
+const principal=Number(p.principal)||0;if(principal<=0)return;
+const st=portionTodayState(p,loanCfg,transactions,akahuBalances);
+if(!(st.repayment>0))return;
+const stored=p.akahuAccountId?repaymentSplits.filter(r=>r.account===p.akahuAccountId):[];
+const first=stored.length?parseDt(stored.reduce((m,r)=>r.date<m?r.date:m,stored[0].date)):null;
+const cutoff=first?new Date(first.getFullYear(),first.getMonth(),1):new Date(today.getTime()+DAY_MS); // estimate months before this
+if(cutoff<=start)return;
+let k=0;while(k<20000&&addPayPeriods(st.nextPaymentDate,st.freq,-(k+1))>start)k++; // first payment on the cadence after the start
+const firstPay=addPayPeriods(st.nextPaymentDate,st.freq,-k);
+const sched=runMortgageSchedule({balance:principal,annualRate:Number(p.annualRate)||0,repayment:st.repayment,freq:st.freq,firstPayment:firstPay,accrueFrom:start,endDate:st.endDate,atRefix:'keepRepayment',rateChanges:st.rateChanges,lumpSums:st.lumpSums});
+const est=sched.filter(e=>e.date<cutoff&&e.date<=today);
+const estTotal=est.reduce((a,e)=>a+e.principal+e.lump,0);
+const actual=Math.max(0,principal-st.balance-stored.reduce((a,r)=>a+r.principal,0));
+const f=estTotal>0?actual/estTotal:0;
+est.forEach(e=>out.push({date:dateKey(e.date),principal:(e.principal+e.lump)*f,portionId:p.id,account:p.akahuAccountId||null,est:true}));
+});
+return out;
+}
 // ── RATES FOR ANY DATE RANGE (same filters as the Overview in Actuals mode) ──
 // The one definition of each rate. Freedom Rate counts KiwiSaver in the numerator and grosses up
 // the denominator (take-home + KiwiSaver); Savings Rate is on take-home income.
 const savingsRateOf=({savings,income})=>income>0?Math.min(100,savings/income*100):null;
 const freedomRateOf=({investments,kiwisaver,income})=>income+kiwisaver>0?Math.min(100,(investments+kiwisaver)/(income+kiwisaver)*100):null;
-function ratesForRange({start,end},{transactions=[],kiwisaverCfg=null,repaymentSplits=[]}={}){
+function ratesForRange({start,end},{transactions=[],kiwisaverCfg=null,repaymentSplits=[],homeEquityEstimates:heEst=[]}={}){
 const sk=dateKey(start),ek=dateKey(end);
 const txs=transactions.filter(t=>t.date>=sk&&t.date<=ek);
 const sum=f=>txs.filter(f).reduce((s,t)=>s+Math.abs(t.amount),0);
@@ -488,9 +514,10 @@ const kiwisaver=ksForPeriod(kiwisaverCfg,{actuals:true,txs}).total;
 const trueExpenses=sum(isTrueExpTx);
 const savings=sum(t=>(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))&&!INVEST_CATS.has(t.ledgerlyCategory));
 const investments=sum(t=>INVEST_CATS.has(t.ledgerlyCategory));
-const homeEquity=repaymentSplits.filter(r=>r.date>=sk&&r.date<=ek).reduce((s,r)=>s+r.principal,0);
+const homeEquityEstimated=heEst.filter(r=>r.date>=sk&&r.date<=ek).reduce((s,r)=>s+r.principal,0);
+const homeEquity=repaymentSplits.filter(r=>r.date>=sk&&r.date<=ek).reduce((s,r)=>s+r.principal,0)+homeEquityEstimated;
 const pct=(n,d)=>d>0?n/d*100:null;
-return{start,end,txCount:txs.length,income,kiwisaver,trueExpenses,savings,investments,homeEquity,
+return{start,end,txCount:txs.length,income,kiwisaver,trueExpenses,savings,investments,homeEquity,homeEquityEst:homeEquityEstimated>0,
 savingsRate:savingsRateOf({savings,income}),
 freedomRate:freedomRateOf({investments,kiwisaver,income}),
 homeEquityRate:pct(homeEquity,income),
@@ -3368,12 +3395,12 @@ fingerprintSeen.add(key);return true;
 // ── MONTHLY REVIEW ─────────────────────────────────────────────
 const RATE_DEFS=[{k:'savingsRate',l:'Savings Rate',c:"#06b6d4"},{k:'freedomRate',l:'Freedom Rate',c:"#a78bfa"},{k:'homeEquityRate',l:'Home Equity',c:"#f1f5f9"},{k:'expenseRatio',l:'Expense Ratio',c:"#fbbf24"}];
 const fmtPct=v=>v==null?'—':`${fmtN(v)}%`;
-function MonthlyReview({y,m,transactions,kiwisaverCfg,repaymentSplits,snapshots,freedomPlan,portions,emergencyFund,bufferTarget,review,onNote,onClose,pastReviews}){
+function MonthlyReview({y,m,transactions,kiwisaverCfg,repaymentSplits,heEstimates=[],snapshots,freedomPlan,portions,emergencyFund,bufferTarget,review,onNote,onClose,pastReviews}){
 useEffect(()=>{const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.body.style.overflow=prev;};},[]);
 const monthName=MON_LONG[((m%12)+12)%12];
 const freedomYearNow=freedomPlan&&freedomPlan.ready?freedomPlan.freedomYear:null;
 const earliest=transactions.length?transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date):null;
-const ctx={transactions,kiwisaverCfg,repaymentSplits};
+const ctx={transactions,kiwisaverCfg,repaymentSplits,homeEquityEstimates:heEstimates};
 const hasData=r=>earliest&&dateKey(r.fullEnd)>=earliest;
 const rates=k=>{const r=monthRange(y,m+k);return hasData(r)?ratesForRange(r,ctx):null;};
 const cur=rates(0),prev=rates(-1);
@@ -3418,7 +3445,7 @@ return(
 </div>
 <div style={box}><div style={h}>Rates</div>
 <div style={{display:'grid',gridTemplateColumns:'1.4fr 1fr 1fr 1fr',gap:6,fontSize:10,color:C.t4,marginBottom:4}}><span/><span style={{textAlign:'right'}}>{MON_SHORT[((m%12)+12)%12]}</span><span style={{textAlign:'right'}}>{MON_SHORT[((m-1)%12+12)%12]}</span><span style={{textAlign:'right'}}>6-mo avg</span></div>
-{RATE_DEFS.map(r=>(<div key={r.k} style={{display:'grid',gridTemplateColumns:'1.4fr 1fr 1fr 1fr',gap:6,padding:'5px 0',fontSize:12,borderTop:`1px solid ${C.border}`}}><span style={{color:C.t2}}>{r.l}</span><Mono color={C.t1} size={12}><span style={{display:'block',textAlign:'right'}}>{fmtPct(cur&&cur[r.k])}</span></Mono><span style={{textAlign:'right',color:C.t3,fontFamily:F.mono}}>{fmtPct(prev&&prev[r.k])}</span><span style={{textAlign:'right',color:C.t3,fontFamily:F.mono}}>{fmtPct(avg(r.k))}</span></div>))}
+{RATE_DEFS.map(r=>(<div key={r.k} style={{display:'grid',gridTemplateColumns:'1.4fr 1fr 1fr 1fr',gap:6,padding:'5px 0',fontSize:12,borderTop:`1px solid ${C.border}`}}><span style={{color:C.t2}}>{r.l}</span><Mono color={C.t1} size={12}><span style={{display:'block',textAlign:'right'}}>{fmtPct(cur&&cur[r.k])}{r.k==='homeEquityRate'&&cur&&cur.homeEquityEst?<span style={{fontSize:9,color:C.t4}}> est.</span>:null}</span></Mono><span style={{textAlign:'right',color:C.t3,fontFamily:F.mono}}>{fmtPct(prev&&prev[r.k])}{r.k==='homeEquityRate'&&prev&&prev.homeEquityEst?<span style={{fontSize:9,color:C.t4}}> est.</span>:null}</span><span style={{textAlign:'right',color:C.t3,fontFamily:F.mono}}>{fmtPct(avg(r.k))}</span></div>))}
 </div>
 <div style={box}><div style={h}>Above your usual</div>
 {!overs.length?<div style={{fontSize:12,color:C.t5,fontStyle:'italic'}}>{priorCats.length?'No category ran above its 3-month average.':'Needs a few months of history.'}</div>:overs.map(o=>(
@@ -3439,7 +3466,7 @@ return(
 );
 }
 // ── 12-MONTH TRENDS ────────────────────────────────────────────
-function TrendsCard({transactions,kiwisaverCfg,repaymentSplits}){
+function TrendsCard({transactions,kiwisaverCfg,repaymentSplits,heEstimates=[]}){
 const[open,setOpen]=useState(false);
 const[on,setOn]=useState({savingsRate:true,freedomRate:true,homeEquityRate:true,expenseRatio:true});
 const[hover,setHover]=useState(null);
@@ -3449,9 +3476,9 @@ const pts=useMemo(()=>{
 if(!transactions.length)return[];
 const earliest=transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date);
 const t=parseDt(todayStr);const out=[];
-for(let i=12;i>=0;i--){const r=monthRange(t.getFullYear(),t.getMonth()-i);if(dateKey(r.fullEnd)<earliest)continue;out.push({...ratesForRange(r,{transactions,kiwisaverCfg,repaymentSplits}),label:`${MON_SHORT[r.start.getMonth()]} ${String(r.start.getFullYear()).slice(2)}`,soFar:r.inProgress});}
+for(let i=12;i>=0;i--){const r=monthRange(t.getFullYear(),t.getMonth()-i);if(dateKey(r.fullEnd)<earliest)continue;out.push({...ratesForRange(r,{transactions,kiwisaverCfg,repaymentSplits,homeEquityEstimates:heEstimates}),label:`${MON_SHORT[r.start.getMonth()]} ${String(r.start.getFullYear()).slice(2)}`,soFar:r.inProgress});}
 return out;
-},[transactions,kiwisaverCfg,repaymentSplits]);
+},[transactions,kiwisaverCfg,repaymentSplits,heEstimates]);
 if(!pts.length)return null;
 const W=360,H=150,L=30,R=8,T=10,B=20;
 const vals=pts.flatMap(p=>RATE_DEFS.filter(d=>on[d.k]).map(d=>p[d.k])).filter(v=>v!=null);
@@ -3494,18 +3521,19 @@ return(
 {RATE_DEFS.filter(d=>on[d.k]).map(d=>{const lastFull=pts.length-1-(pts[pts.length-1].soFar?1:0);return(<g key={d.k}>
 <path d={seg(d.k,0,lastFull)} fill="none" stroke={d.c} strokeWidth={1.75}/>
 {pts[pts.length-1].soFar&&lastFull>=0&&<path d={seg(d.k,lastFull,pts.length-1)} fill="none" stroke={d.c} strokeWidth={1.75} strokeDasharray="3 3"/>}
-{pts.map((p,i)=>p[d.k]==null?null:<circle key={i} cx={x(i)} cy={yy(p[d.k])} r={hover===i?3:1.8} fill={d.c}/>)}
+{pts.map((p,i)=>{if(p[d.k]==null)return null;const est=d.k==='homeEquityRate'&&p.homeEquityEst;return <circle key={i} className={est?'he-est':undefined} cx={x(i)} cy={yy(p[d.k])} r={hover===i?3:est?2.4:1.8} fill={est?C.bg:d.c} stroke={est?d.c:'none'} strokeWidth={est?1.2:0}/>;})}
 </g>);})}
 {pts.map((p,i)=>(i===0||i===pts.length-1||i%3===0)?<text key={i} x={x(i)} y={H-6} fill={p.soFar?C.t3:C.t5} fontSize={8} textAnchor={i===0?'start':i===pts.length-1?'end':'middle'}>{p.soFar?'so far':p.label}</text>:null)}
 {hover!=null&&<line x1={x(hover)} x2={x(hover)} y1={T} y2={H-B} stroke={C.t4} strokeDasharray="2 2"/>}
 </svg>
+{on.homeEquityRate&&pts.some(p=>p.homeEquityEst)&&<div style={{fontSize:10,color:C.t4,marginTop:4}}>○ Home Equity estimated from your loan for months before stored repayments.</div>}
 {shading.length>0&&<div style={{display:'flex',gap:14,fontSize:10,color:C.t3,marginTop:4}}>
 <span style={{display:'flex',alignItems:'center',gap:4}}><svg width={12} height={10}><rect width={12} height={10} fill="url(#trHatchKept)"/></svg>Gap kept</span>
 <span style={{display:'flex',alignItems:'center',gap:4}}><svg width={12} height={10}><rect width={12} height={10} fill="url(#trHatchOver)"/></svg>Overspent</span>
 </div>}
 {hover!=null&&<div style={{background:C.border,borderRadius:10,padding:'8px 12px',marginTop:6,display:'flex',gap:14,flexWrap:'wrap',fontSize:11}}>
 <div style={{minWidth:'100%',fontWeight:700,color:C.t1,fontSize:12}}>{pts[hover].label}{pts[hover].soFar?' · so far':''}</div>
-{RATE_DEFS.map(d=><div key={d.k}><div style={{color:C.t3,fontSize:10}}>{d.l}</div><Mono color={d.c} size={12}>{fmtPct(pts[hover][d.k])}</Mono></div>)}
+{RATE_DEFS.map(d=><div key={d.k}><div style={{color:C.t3,fontSize:10}}>{d.l}</div><Mono color={d.c} size={12}>{fmtPct(pts[hover][d.k])}{d.k==='homeEquityRate'&&pts[hover].homeEquityEst?' est.':''}</Mono></div>)}
 </div>}
 </div>}
 </div>
@@ -3972,6 +4000,7 @@ const displayBalance=actualsMode&&hasActualData?actualIncome-actualExpenses:(sce
 const displaySavingsRate=actualsMode&&hasActualData?actualSavingsRate:savingsRate;
 const displayFreedomRate=actualsMode&&hasActualData?actualFreedomRate:freedomRate;
 const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mortgagePortions,mortgageLoanCfg),[syncedTransactions,mortgagePortions,mortgageLoanCfg]);
+const heEstimates=useMemo(()=>homeEquityEstimates(mortgagePortions,mortgageLoanCfg,syncedTransactions,repaymentSplits,akahuBalances),[mortgagePortions,mortgageLoanCfg,syncedTransactions,repaymentSplits,akahuBalances]);
 const actualHomeEquity=useMemo(()=>{const start=dateKey(periodRange.start),end=dateKey(periodRange.end);return repaymentSplits.filter(r=>r.date>=start&&r.date<=end).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,periodRange]);
 const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions,akahuBalances);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,akahuBalances,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
@@ -4063,7 +4092,7 @@ return(
 <div style={{fontSize:11,color:C.t3,marginTop:2}}>Net worth, rates, what ran over and one thing to do · 2 minutes ›</div>
 </button>}
 {reviewEntry&&reviewEntry.openedAt&&<div style={{textAlign:"right",marginTop:-4,marginBottom:8}}><button onClick={()=>setShowReview(true)} style={{background:"none",border:"none",color:C.t4,fontSize:11,cursor:"pointer",padding:0}}>{MON_LONG[reviewDate.getMonth()]} review ›</button></div>}
-{showReview&&<MonthlyReview y={reviewDate.getFullYear()} m={reviewDate.getMonth()} transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits} snapshots={networthSnapshots} freedomPlan={freedomPlan} portions={mortgagePortions} emergencyFund={emergencyFundTotalApp} bufferTarget={bufferTargetApp} review={reviewEntry} onNote={setReviewNote} onClose={()=>setShowReview(false)} pastReviews={monthlyReviews.filter(r=>r.month!==reviewKey&&r.note&&r.note.trim()).sort((a,b)=>b.month.localeCompare(a.month))}/>}
+{showReview&&<MonthlyReview y={reviewDate.getFullYear()} m={reviewDate.getMonth()} transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits} heEstimates={heEstimates} snapshots={networthSnapshots} freedomPlan={freedomPlan} portions={mortgagePortions} emergencyFund={emergencyFundTotalApp} bufferTarget={bufferTargetApp} review={reviewEntry} onNote={setReviewNote} onClose={()=>setShowReview(false)} pastReviews={monthlyReviews.filter(r=>r.month!==reviewKey&&r.note&&r.note.trim()).sort((a,b)=>b.month.localeCompare(a.month))}/>}
 <div style={{marginBottom:16}}>
 {AKAHU_ENABLED&&<button onClick={()=>{captureChartsAnchor();setActualsMode(v=>!v);setScenarioMode(false);}} style={{width:"100%",background:actualsMode?"rgba(6,182,212,.15)":C.card,border:`1px solid ${actualsMode?C.cyan:C.border}`,borderRadius:10,padding:"9px 16px",color:actualsMode?C.cyan:C.t3,fontSize:12,fontWeight:600,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}>
 <span style={{whiteSpace:'nowrap',flexShrink:0}}>🔍 Actuals Mode</span>
@@ -4229,7 +4258,7 @@ return(
 })}
 </div>
 )}
-{actualsMode&&<TrendsCard transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits}/>}
+{actualsMode&&<TrendsCard transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits} heEstimates={heEstimates}/>}
 {syncedTransactions.length>0&&<RecurringCard transactions={syncedTransactions} dismissed={recurringDismissed} setDismissed={setRecurringDismissed}/>}
 <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:12,marginTop:4}}>
 <div style={{fontSize:11,color:C.t4,textTransform:"uppercase",letterSpacing:".08em",fontWeight:700}}>{allTime?"All Time Charts":displayPeriod==="yearly"?"Monthly Charts":"Daily Charts"}</div>
