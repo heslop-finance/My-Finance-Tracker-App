@@ -447,6 +447,8 @@ const today=parseDt(todayStr);
 return years=>{const d=new Date(today);d.setFullYear(d.getFullYear()+years);return scheds.reduce((s,x)=>s+balanceAtDate(x.schedule,x.start,d),0)/Math.pow(1+inflationPct/100,years);};
 }
 const cfgNum=(v,dflt)=>{if(v==null||String(v).trim()==='')return dflt;const n=Number(v);return isFinite(n)?n:dflt;};
+// The one text for a Freedom date, used by the Overview line and the monthly review.
+const freedomDateLabel=plan=>!plan||!plan.ready?null:plan.result.reached?`${plan.freedomYear} (age ${fmtN(plan.result.age)})`:'not reached at current rate';
 function buildFreedomPlan({assets,entries,transactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances=[]}){
 const endingCategories=retirementCfg.endingCategories??DEFAULT_ENDING_CATS;
 const spending=lifelongSpending(transactions,entries,endingCategories);
@@ -3321,9 +3323,10 @@ fingerprintSeen.add(key);return true;
 // ── MONTHLY REVIEW ─────────────────────────────────────────────
 const RATE_DEFS=[{k:'savingsRate',l:'Savings Rate',c:"#06b6d4"},{k:'freedomRate',l:'Freedom Rate',c:"#a78bfa"},{k:'homeEquityRate',l:'Home Equity',c:"#f1f5f9"},{k:'expenseRatio',l:'Expense Ratio',c:"#fbbf24"}];
 const fmtPct=v=>v==null?'—':`${fmtN(v)}%`;
-function MonthlyReview({y,m,transactions,kiwisaverCfg,repaymentSplits,snapshots,freedomYearNow,portions,emergencyFund,bufferTarget,review,onNote,onClose,pastReviews}){
+function MonthlyReview({y,m,transactions,kiwisaverCfg,repaymentSplits,snapshots,freedomPlan,portions,emergencyFund,bufferTarget,review,onNote,onClose,pastReviews}){
 useEffect(()=>{const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.body.style.overflow=prev;};},[]);
 const monthName=MON_LONG[((m%12)+12)%12];
+const freedomYearNow=freedomPlan&&freedomPlan.ready?freedomPlan.freedomYear:null;
 const earliest=transactions.length?transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date):null;
 const ctx={transactions,kiwisaverCfg,repaymentSplits};
 const hasData=r=>earliest&&dateKey(r.fullEnd)>=earliest;
@@ -3377,7 +3380,7 @@ return(
 <div key={o.cat} style={{display:'flex',justifyContent:'space-between',padding:'5px 0',fontSize:12}}><span style={{color:C.t2}}>{o.cat}</span><span><Mono color={C.red} size={12}>+{fmtS(o.over)}</Mono><span style={{fontSize:11,color:C.t4,marginLeft:6}}>{o.pct==null?'new':`+${fmtN(o.pct)}%`}</span></span></div>))}
 </div>
 <div style={box}><div style={h}>Freedom date</div>
-<div style={{fontSize:13,color:C.t2}}>Now: <strong style={{color:C.t1}}>{freedomYearNow??'not reached'}</strong> · a month ago: <strong style={{color:C.t1}}>{freedomAgo===undefined?'not recorded':freedomAgo??'not reached'}</strong>
+<div style={{fontSize:13,color:C.t2}}>Now: <strong style={{color:C.t1}}>{freedomDateLabel(freedomPlan)??'set your age on the Net Worth tab'}</strong> · a month ago: <strong style={{color:C.t1}}>{freedomAgo===undefined?'not recorded':freedomAgo??'not reached'}</strong>
 {freedomYearNow!=null&&freedomAgo!=null&&freedomAgo!==freedomYearNow&&<span style={{color:freedomYearNow<freedomAgo?C.green:C.amber}}> · {Math.abs(freedomAgo-freedomYearNow)} yr {freedomYearNow<freedomAgo?'sooner':'later'}</span>}</div>
 </div>
 <div style={box}><div style={h}>One thing I'll do this month</div>
@@ -4003,7 +4006,7 @@ return(
 <div style={{fontSize:11,color:C.t3,marginTop:2}}>Net worth, rates, what ran over and one thing to do · 2 minutes ›</div>
 </button>}
 {reviewEntry&&reviewEntry.openedAt&&<div style={{textAlign:"right",marginTop:-4,marginBottom:8}}><button onClick={()=>setShowReview(true)} style={{background:"none",border:"none",color:C.t4,fontSize:11,cursor:"pointer",padding:0}}>{MON_LONG[reviewDate.getMonth()]} review ›</button></div>}
-{showReview&&<MonthlyReview y={reviewDate.getFullYear()} m={reviewDate.getMonth()} transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits} snapshots={networthSnapshots} freedomYearNow={freedomPlan.ready?freedomPlan.freedomYear:null} portions={mortgagePortions} emergencyFund={emergencyFundTotalApp} bufferTarget={bufferTargetApp} review={reviewEntry} onNote={setReviewNote} onClose={()=>setShowReview(false)} pastReviews={monthlyReviews.filter(r=>r.month!==reviewKey&&r.note&&r.note.trim()).sort((a,b)=>b.month.localeCompare(a.month))}/>}
+{showReview&&<MonthlyReview y={reviewDate.getFullYear()} m={reviewDate.getMonth()} transactions={syncedTransactions} kiwisaverCfg={kiwisaverCfg} repaymentSplits={repaymentSplits} snapshots={networthSnapshots} freedomPlan={freedomPlan} portions={mortgagePortions} emergencyFund={emergencyFundTotalApp} bufferTarget={bufferTargetApp} review={reviewEntry} onNote={setReviewNote} onClose={()=>setShowReview(false)} pastReviews={monthlyReviews.filter(r=>r.month!==reviewKey&&r.note&&r.note.trim()).sort((a,b)=>b.month.localeCompare(a.month))}/>}
 <div style={{marginBottom:16}}>
 {AKAHU_ENABLED&&<button onClick={()=>{captureChartsAnchor();setActualsMode(v=>!v);setScenarioMode(false);}} style={{width:"100%",background:actualsMode?"rgba(6,182,212,.15)":C.card,border:`1px solid ${actualsMode?C.cyan:C.border}`,borderRadius:10,padding:"9px 16px",color:actualsMode?C.cyan:C.t3,fontSize:12,fontWeight:600,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}>
 <span style={{whiteSpace:'nowrap',flexShrink:0}}>🔍 Actuals Mode</span>
@@ -4048,7 +4051,7 @@ border={c.scenario?"rgba(167,139,250,.7)":c.highlight?(balanceTone==="good"?"rgb
 labelColor={c.scenario?C.purple:C.t3}/>
 ))}
 </div>
-{freedomPlan.ready&&<div onClick={()=>setView("networth")} style={{fontSize:11,color:C.t3,marginTop:-12,marginBottom:20,cursor:"pointer"}}>{freedomPlan.result.reached?<>Freedom date: <span style={{color:C.green,fontWeight:600}}>{freedomPlan.freedomYear}</span> (age {fmtN(freedomPlan.result.age)})</>:"Freedom date: not reached at current rate"} <span style={{color:C.t5}}>›</span></div>}
+{freedomPlan.ready&&<div onClick={()=>setView("networth")} style={{fontSize:11,color:C.t3,marginTop:-12,marginBottom:20,cursor:"pointer"}}>Freedom date: <span style={{color:freedomPlan.result.reached?C.green:C.t3,fontWeight:600}}>{freedomDateLabel(freedomPlan)}</span> <span style={{color:C.t5}}>›</span></div>}
 
 <div className="card">
 <div style={{fontSize:13,fontWeight:600,color:C.t2,marginBottom:14}}>Net balance across all periods <span style={{fontSize:11,color:C.t4}}>· tap to switch</span></div>
