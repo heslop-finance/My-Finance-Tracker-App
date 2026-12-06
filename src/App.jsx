@@ -470,6 +470,10 @@ return{...base,result,sens,needNow,freedomYear:result.reached?thisYear+result.ye
 }
 
 // ── RATES FOR ANY DATE RANGE (same filters as the Overview in Actuals mode) ──
+// The one definition of each rate. Freedom Rate counts KiwiSaver in the numerator and grosses up
+// the denominator (take-home + KiwiSaver); Savings Rate is on take-home income.
+const savingsRateOf=({savings,income})=>income>0?Math.min(100,savings/income*100):null;
+const freedomRateOf=({investments,kiwisaver,income})=>income+kiwisaver>0?Math.min(100,(investments+kiwisaver)/(income+kiwisaver)*100):null;
 function ratesForRange({start,end},{transactions=[],kiwisaverCfg=null,repaymentSplits=[]}={}){
 const sk=dateKey(start),ek=dateKey(end);
 const txs=transactions.filter(t=>t.date>=sk&&t.date<=ek);
@@ -482,8 +486,8 @@ const investments=sum(t=>INVEST_CATS.has(t.ledgerlyCategory));
 const homeEquity=repaymentSplits.filter(r=>r.date>=sk&&r.date<=ek).reduce((s,r)=>s+r.principal,0);
 const pct=(n,d)=>d>0?n/d*100:null;
 return{start,end,txCount:txs.length,income,kiwisaver,trueExpenses,savings,investments,homeEquity,
-savingsRate:income>0?Math.min(100,savings/income*100):null,
-freedomRate:income+kiwisaver>0?Math.min(100,(investments+kiwisaver)/(income+kiwisaver)*100):null,
+savingsRate:savingsRateOf({savings,income}),
+freedomRate:freedomRateOf({investments,kiwisaver,income}),
 homeEquityRate:pct(homeEquity,income),
 expenseRatio:pct(trueExpenses,income)};
 }
@@ -3849,19 +3853,20 @@ const expByCategory=useMemo(()=>{const map={};entries.filter(e=>e.type==="expens
 const incByCategory=useMemo(()=>{const map={};entries.filter(e=>e.type==="income"&&e.recur!=="One-off").forEach(e=>{map[e.category]=(map[e.category]||0)+periodAmt(e,pDays);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[entries,pDays]);
 const ksBudget=useMemo(()=>ksForPeriod(kiwisaverCfg,{pDays}),[kiwisaverCfg,pDays]);
 const grossedIncome=totalIncome+ksBudget.total;
-const savingsRate=useMemo(()=>totalIncome<=0?0:Math.min(100,(savingsTotal/totalIncome)*100),[savingsTotal,totalIncome]);
-const freedomRate=useMemo(()=>grossedIncome<=0?0:Math.min(100,((freedomTotal+ksBudget.total)/grossedIncome)*100),[freedomTotal,ksBudget,grossedIncome]);
+const savingsRate=useMemo(()=>savingsRateOf({savings:savingsTotal,income:totalIncome})??0,[savingsTotal,totalIncome]);
+const freedomRate=useMemo(()=>freedomRateOf({investments:freedomTotal,kiwisaver:ksBudget.total,income:totalIncome})??0,[freedomTotal,ksBudget,totalIncome]);
 const periodRange=useMemo(()=>getPeriodRange(displayPeriod,actualsMode?actualsOffset:0),[displayPeriod,actualsMode,actualsOffset]);
 const periodTransactions=useMemo(()=>actualsMode?getTransactionsForPeriod(syncedTransactions,periodRange):[],[actualsMode,syncedTransactions,periodRange]);
-const actualIncome=useMemo(()=>periodTransactions.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
-const actualTrueExp=useMemo(()=>periodTransactions.filter(isTrueExpTx).reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
-const actualSavingsAmt=useMemo(()=>periodTransactions.filter(t=>(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))&&!INVEST_CATS.has(t.ledgerlyCategory)).reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
-const actualFreedomAmt=useMemo(()=>periodTransactions.filter(t=>INVEST_CATS.has(t.ledgerlyCategory)).reduce((s,t)=>s+Math.abs(t.amount),0),[periodTransactions]);
+// Actuals figures come from ratesForRange, the same function the review and trends use.
+const actualRates=useMemo(()=>actualsMode?ratesForRange(periodRange,{transactions:syncedTransactions,kiwisaverCfg}):null,[actualsMode,periodRange,syncedTransactions,kiwisaverCfg]);
+const actualIncome=actualRates?actualRates.income:0;
+const actualTrueExp=actualRates?actualRates.trueExpenses:0;
+const actualSavingsAmt=actualRates?actualRates.savings:0;
+const actualFreedomAmt=actualRates?actualRates.investments:0;
 const actualExpenses=actualTrueExp+actualSavingsAmt+actualFreedomAmt;
 const ksActual=useMemo(()=>ksForPeriod(kiwisaverCfg,{actuals:true,txs:periodTransactions}),[kiwisaverCfg,periodTransactions]);
-const actualGrossedIncome=actualIncome+ksActual.total;
-const actualSavingsRate=actualIncome>0?Math.min(100,(actualSavingsAmt/actualIncome)*100):0;
-const actualFreedomRate=actualGrossedIncome>0?Math.min(100,((actualFreedomAmt+ksActual.total)/actualGrossedIncome)*100):0;
+const actualSavingsRate=actualRates?.savingsRate??0;
+const actualFreedomRate=actualRates?.freedomRate??0;
 const actualByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')).forEach(t=>{const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const actualIncByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='income').forEach(t=>{const c=t.ledgerlyCategory||'Other Income';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const hasActualData=periodTransactions.length>0;
