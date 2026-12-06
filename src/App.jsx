@@ -1865,7 +1865,44 @@ return(
 );
 }
 
-function MortgageWidget({loanCfg,setLoanCfg,portions,setPortions,displayPeriod="monthly",akahuBalances=[],syncedTransactions=[],freedomPlan=null}){
+// ── HOME EQUITY BREAKDOWN ──────────────────────────────────────
+// Which Net Worth asset is the home: the one chosen in loan settings, else the asset the loans offset,
+// else a 'valuable liability' asset, else one labelled home/house.
+function findHouseAsset(assets,liabilities,loanCfg){
+return assets.find(a=>loanCfg.houseAssetId&&String(a.id)===String(loanCfg.houseAssetId))
+||assets.find(a=>liabilities.some(l=>l.offsetsAssetId&&String(l.offsetsAssetId)===String(a.id)))
+||assets.find(a=>a.splitCategory==='valuable_liability')
+||assets.find(a=>/home|house/i.test(a.label||''))||null;
+}
+function HomeEquityBreakdown({loanCfg,portions,liveBalance,assets,liabilities,onAddPrice}){
+const house=findHouseAsset(assets,liabilities,loanCfg);
+const purchase=cfgNum(loanCfg.purchasePrice,null);
+const originalLoan=portions.reduce((s,p)=>s+(Number(p.principal)||0),0);
+const box={background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px',marginTop:16};
+const h={fontSize:12,fontWeight:700,color:C.t2,marginBottom:8};
+if(!house)return(<div style={box}><div style={h}>Home equity</div><div style={{fontSize:11,color:C.t4}}>Add your home as an asset on the Net Worth tab to see your equity.</div></div>);
+if(purchase==null)return(<div style={box}><div style={h}>Home equity</div><button onClick={onAddPrice} style={{background:'none',border:'none',padding:0,color:C.cyan,fontSize:12,cursor:'pointer',fontFamily:F.sans,textDecoration:'underline'}}>Add your purchase price to see the breakdown</button></div>);
+const houseValue=Number(house.value)||0;
+const deposit=purchase-originalLoan,repaid=originalLoan-liveBalance,valueChange=houseValue-purchase;
+const total=deposit+repaid+valueChange;
+// The figure Net Worth uses: the home minus the liabilities secured on it (or linked to the loan accounts).
+const loanAccts=new Set(portions.map(p=>p.akahuAccountId).filter(Boolean));
+let nwLoans=liabilities.filter(l=>l.offsetsAssetId&&String(l.offsetsAssetId)===String(house.id));
+if(!nwLoans.length)nwLoans=liabilities.filter(l=>l.akahuAccountId&&loanAccts.has(l.akahuAccountId));
+const nwEquity=nwLoans.length?houseValue-nwLoans.reduce((s,l)=>s+(Number(l.value)||0),0):null;
+const mismatch=nwEquity!=null&&Math.abs(nwEquity-total)>=1;
+const rows=[{l:'Deposit',v:deposit,n:`${fmtS(purchase)} price − ${fmtS(originalLoan)} borrowed`},{l:'Principal repaid',v:repaid,n:`${fmtS(originalLoan)} − ${fmtS(liveBalance)} owing`},{l:'Value change',v:valueChange,n:`${house.label} ${fmtS(houseValue)} − ${fmtS(purchase)} paid`}];
+return(
+<div style={box} data-testid="home-equity-breakdown">
+<div style={h}>Home equity</div>
+{rows.map(r=>(<div key={r.l} style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',padding:'4px 0'}}><div><div style={{fontSize:12,color:C.t2}}>{r.l}</div><div style={{fontSize:10,color:C.t5}}>{r.n}</div></div><Mono color={r.v<0?C.red:C.t1} size={13}>{r.v<0?'−':'+'}{fmtS(Math.abs(r.v))}</Mono></div>))}
+<div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',padding:'8px 0 2px',borderTop:`1px solid ${C.border}`,marginTop:4}}><div style={{fontSize:13,fontWeight:700,color:C.t1}}>Total equity</div><Mono color={total>=0?C.green:C.red} size={15}>{total<0?'−':''}{fmtS(Math.abs(total))}</Mono></div>
+<div style={{display:'flex',gap:14,fontSize:11,color:C.t3,marginTop:4}}><span>Equity {houseValue>0?fmtN(Math.round(total/houseValue*1000)/10):'—'}% of value</span><span>LVR {houseValue>0?fmtN(Math.round(liveBalance/houseValue*1000)/10):'—'}%</span></div>
+{mismatch&&<div style={{fontSize:10,color:C.amber,marginTop:6}}>Net Worth shows {fmtS(nwEquity)} equity on this home: its linked loan balances differ from these portions by {fmtS(Math.abs(nwEquity-total))}.</div>}
+</div>
+);
+}
+function MortgageWidget({loanCfg,setLoanCfg,portions,setPortions,displayPeriod="monthly",akahuBalances=[],syncedTransactions=[],freedomPlan=null,assets=[],liabilities=[]}){
 const[loanCfgD,setLoanCfgD]=useState(loanCfg);
 useEffect(()=>{setLoanCfgD(loanCfg);},[loanCfg]);
 const[showSetup,setShowSetup]=useState(false);
@@ -2122,6 +2159,10 @@ return(
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Repayments</label><select className="fi" value={payFreq(loanCfgD.paymentFrequency)} onChange={e=>setLoanCfgD(d=>({...d,paymentFrequency:e.target.value}))} style={{padding:"9px 12px"}}><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option></select></div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>At each refix</label><select className="fi" value={loanCfgD.atRefix==="keepRepayment"?"keepRepayment":"keepEndDate"} onChange={e=>setLoanCfgD(d=>({...d,atRefix:e.target.value}))} style={{padding:"9px 12px"}}><option value="keepEndDate">Keep end date</option><option value="keepRepayment">Keep repayment</option></select></div>
 </div>
+<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Purchase price ($)</label><input id="loan-purchase-price" className="fi" type="text" inputMode="decimal" placeholder="e.g. 720000" value={loanCfgD.purchasePrice??''} onFocus={e=>e.target.select()} onChange={e=>setLoanCfgD(d=>({...d,purchasePrice:e.target.value}))} style={{padding:"9px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Home (Net Worth asset)</label><select className="fi" value={loanCfgD.houseAssetId??''} onChange={e=>setLoanCfgD(d=>({...d,houseAssetId:e.target.value}))} style={{padding:"9px 12px"}}><option value="">Auto</option>{assets.map(a=><option key={a.id} value={String(a.id)}>{a.label}</option>)}</select></div>
+</div>
 <div style={{fontSize:10,color:C.t4,marginBottom:12,lineHeight:1.5}}>Keep end date: the bank recalculates your repayment at each rate change so the loan still finishes by its original end date. Keep repayment: the repayment stays the same and the term moves.</div>
 <GradBtn onClick={()=>{setLoanCfg({...loanCfgD,termYears:Number(loanCfgD.termYears)||0});setShowSetup(false);}}>Apply Changes</GradBtn>
 </div>
@@ -2295,6 +2336,7 @@ return(
 </div>
 ))}
 </div>
+<HomeEquityBreakdown loanCfg={loanCfg} portions={portions} liveBalance={combinedBalanceToday} assets={assets} liabilities={liabilities} onAddPrice={()=>{setLoanCfgD(loanCfg);setShowSetup(true);setTimeout(()=>{const el=document.getElementById('loan-purchase-price');if(el){el.scrollIntoView({block:'center'});el.focus();}},50);}}/>
 <div style={{marginTop:16}}>
 <Row mb={10}><div style={{fontSize:12,fontWeight:700,color:C.t2}}>Mortgage Portions</div><button onClick={()=>setShowAddPortion(v=>!v)} className={`rb ${showAddPortion?"on":""}`}>+ Add Portion</button></Row>
 {showAddPortion&&(
@@ -4458,7 +4500,7 @@ return(
 </>}
 </>}
 
-{view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} freedomPlan={freedomPlan}/>}
+{view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} freedomPlan={freedomPlan} assets={assets} liabilities={liabilities}/>}
 {view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
 {view==="goals"&&<GoalsWidget entries={entries} displayPeriod={displayPeriod} goals={goals} setGoals={setGoals} akahuBalances={akahuBalances}/>}
 
