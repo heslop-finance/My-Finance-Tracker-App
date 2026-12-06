@@ -1,4 +1,4 @@
-import{useState,useMemo,useRef,useEffect,useLayoutEffect}from"react";
+import{useState,useMemo,useRef,useEffect,useLayoutEffect,useCallback}from"react";
 
 // ── CONSTANTS ──────────────────────────────────────────────────
 const C={
@@ -87,7 +87,41 @@ return transactions.filter(t=>t.date>=startStr&&t.date<=endStr);
 }
 // Money leaving the user's accounts (daily chart, calendar): hides transfers into savings and sinking
 // funds, and a loan repayment already shown as its sinking-fund payout.
-const isOutflowTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit&&!t.linkedPayoutId;
+// Spend so far this period, plus the average of the last 3 fully covered periods from the same point
+// (day d, or month d for yearly) to their end. One function for the pace line and the daily chart's
+// projection so they always agree. Periods that start before the earliest stored transaction, or
+// have no transactions, are skipped.
+function projectPeriodSpend(transactions,periodKey,filter){
+if(!transactions.length)return null;
+const range=getPeriodRange(periodKey,0);const t0=parseDt(todayStr);const yearly=periodKey==='yearly';
+const d=yearly?t0.getMonth()+1:Math.round((t0-range.start)/86400000)+1;
+const length=yearly?12:range.length;
+const sum=(from,to)=>{const a=dateKey(from),b=dateKey(to);return transactions.filter(t=>t.date>=a&&t.date<=b&&filter(t)).reduce((s,t)=>s+Math.abs(t.amount),0);};
+const cutOf=r=>{if(yearly)return new Date(r.start.getFullYear(),d,0);const c=new Date(r.start);c.setDate(c.getDate()+d-1);return c;};
+const earliest=transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date);
+const spent=sum(range.start,t0);
+const past=[];
+for(let k=1;k<=3;k++){
+const r=getPeriodRange(periodKey,-k);
+if(dateKey(r.start)<earliest||!getTransactionsForPeriod(transactions,r).length)continue;
+const cut=cutOf(r);const next=new Date(cut);next.setDate(next.getDate()+1);
+past.push({byNow:sum(r.start,cut),rest:next>r.fullEnd?0:sum(next,r.fullEnd)});
+}
+const avg=k=>past.length?past.reduce((a,p)=>a+p[k],0)/past.length:null;
+const restAvg=avg('rest');
+return{range,d,length,spent,periods:past.length,usual:avg('byNow'),restAvg,projected:restAvg==null?null:spent+restAvg};
+}
+// What's scheduled to fall due between two dates (inclusive): recurring entries on their due dates,
+// Variable entries prorated by days, One-off entries dated inside the range.
+function scheduledForRange(entries,from,to,filter=()=>true){
+const days=datesInRange(from,to);let total=0;
+entries.filter(filter).forEach(e=>{
+if(e.recur==='Variable'){if(parseDt(e.startDate)<=to)total+=varRecent(e)*(days.length/30.44);return;}
+days.forEach(d=>{if(occursOn(e,d))total+=Number(e.amount)||0;});
+});
+return total;
+}
+const isOutflowTx=t=>t.ledgerlyType==='expense'&&!(t.isSavingsDeposit&&!INVEST_CATS.has(t.ledgerlyCategory))&&!t.isSinkingFundDeposit&&!t.linkedPayoutId;
 const isTrueExpTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 const fmtRangeDay=d=>`${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`;
 // Paydays on the fortnightly cycle that fall in a given month.
@@ -635,6 +669,11 @@ const[showAllTimeTrend,setShowAllTimeTrend]=useState(false);
 const[openCat,setOpenCat]=useState(false);
 const expCats=Object.keys(CAT_COLORS).filter(c=>EXPENSE_CATS.includes(c));
 const allExpEntries=useMemo(()=>entries.filter(e=>e.type==="expense"),[entries]);
+// This chart's filters: money leaving your accounts, optionally one category. Budget entries skip
+// transfers into savings goals and sinking funds (sinking-fund bills show when they're paid).
+const catOk=c=>catFilter==="All Expenses"||c===catFilter;
+const txFilter=useCallback(t=>isOutflowTx(t)&&catOk(t.ledgerlyCategory),[catFilter]);
+const entryFilter=useCallback(e=>e.type==='expense'&&e.category!=='Savings Goal'&&e.category!=='Sinking Fund'&&catOk(e.category),[catFilter]);
 const filteredEntries=useMemo(()=>catFilter==="All Expenses"?allExpEntries:allExpEntries.filter(e=>e.category===catFilter),[allExpEntries,catFilter]);
 const stackCats=useMemo(()=>{
 const fromEntries=[...new Set(allExpEntries.map(e=>e.category))];
@@ -687,147 +726,50 @@ return{label:MON_SHORT[m],val,bycat,isFuture:m>now.getMonth()};
 return Array.from({length:12},(_,m)=>{
 const from=new Date(now.getFullYear(),m,1),to=new Date(now.getFullYear(),m+1,0);
 const bycat={};stackCats.forEach(c=>{bycat[c]=0;});
-datesInRange(from,to).forEach(d=>{allExpEntries.filter(e=>occursOn(e,d)).forEach(e=>{bycat[e.category]=(bycat[e.category]||0)+e.amount;});});
+datesInRange(from,to).forEach(d=>{allExpEntries.filter(e=>entryFilter(e)&&occursOn(e,d)).forEach(e=>{bycat[e.category]=(bycat[e.category]||0)+e.amount;});});
 const val=Object.values(bycat).reduce((s,v)=>s+v,0);
 return{label:MON_SHORT[m],val,bycat,isFuture:m>now.getMonth()};
 });
 }else{
-if(actualsMode){
-const start=getPeriodStart(displayPeriod);
-const todayMidnight=new Date(now.getFullYear(),now.getMonth(),now.getDate());
-const days=Math.max(1,Math.round((todayMidnight-start)/86400000)+1);
-return Array.from({length:days},(_,di)=>{
-const d=new Date(start);d.setDate(d.getDate()+di);
-const dStr=dateKey(d);
+// Whole period on the x-axis; days after today are blank in Actuals, scheduled items in Budget.
+const range=getPeriodRange(displayPeriod,0);const t0=parseDt(todayStr);
+return Array.from({length:range.length},(_,di)=>{
+const d=new Date(range.start);d.setDate(d.getDate()+di);
+const isFuture=d>t0;const dStr=dateKey(d);
 const bycat={};stackCats.forEach(c=>{bycat[c]=0;});
-syncedTransactions.filter(t=>t.date===dStr&&isOutflowTx(t)&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).forEach(t=>{const c=t.ledgerlyCategory||'Other';bycat[c]=(bycat[c]||0)+Math.abs(t.amount);});
+if(actualsMode){if(!isFuture)syncedTransactions.filter(t=>t.date===dStr&&txFilter(t)).forEach(t=>{const c=t.ledgerlyCategory||'Other';bycat[c]=(bycat[c]||0)+Math.abs(t.amount);});}
+else allExpEntries.filter(e=>entryFilter(e)&&occursOn(e,d)).forEach(e=>{bycat[e.category]=(bycat[e.category]||0)+e.amount;});
 const val=Object.values(bycat).reduce((s,v)=>s+v,0);
-return{label:pad(d.getDate()),val,bycat,isFuture:false,date:d};
+return{label:pad(d.getDate()),val,bycat,isFuture,date:d};
 });
 }
-const periodStart=getPeriodStart(displayPeriod);
-const todayMidnight=new Date(now.getFullYear(),now.getMonth(),now.getDate());
-const days=Math.max(1,Math.round((todayMidnight-periodStart)/86400000)+1);
-return Array.from({length:days},(_,di)=>{
-const d=new Date(periodStart);d.setDate(d.getDate()+di);
-const bycat={};stackCats.forEach(c=>{bycat[c]=0;});
-allExpEntries.filter(e=>occursOn(e,d)).forEach(e=>{bycat[e.category]=(bycat[e.category]||0)+e.amount;});
-const val=Object.values(bycat).reduce((s,v)=>s+v,0);
-return{label:pad(d.getDate()),val,bycat,isFuture:false,date:d};
-});
-}
-},[filteredEntries,allExpEntries,displayPeriod,isYearly,stackCats,actualsMode,syncedTransactions,catFilter]);
+},[filteredEntries,allExpEntries,displayPeriod,isYearly,stackCats,actualsMode,syncedTransactions,catFilter,txFilter,entryFilter]);
 
-const rollingAvg=useMemo(()=>{
-if(isAllYears)return 0;
-const pDays=PERIODS.find(p=>p.key===displayPeriod)?.days||30.44;
-if(actualsMode){
-const oneYearAgo=new Date();oneYearAgo.setFullYear(oneYearAgo.getFullYear()-1);
-const oneYearAgoStr=dateKey(oneYearAgo);
-const total=syncedTransactions.filter(t=>isOutflowTx(t)&&t.date>oneYearAgoStr&&t.date<=todayStr&&(catFilter==="All Expenses"||t.ledgerlyCategory===catFilter)).reduce((s,t)=>s+Math.abs(t.amount),0);
-return total*(pDays/365);
-}
+// Average per period: Actuals annualise the last 365 days by the days actually covered.
+const avgInfo=useMemo(()=>{
+if(isAllYears)return{value:0,days:null};
+const pDays=isYearly?365/12:(PERIODS.find(p=>p.key===displayPeriod)?.days||30.44);
+if(actualsMode){const w=txWindowAnnual(syncedTransactions,txFilter,365);return w?{value:w.annual*pDays/365,days:w.days}:{value:0,days:null};}
 const from=new Date();from.setFullYear(from.getFullYear()-1);
-const to=new Date();
-let total=0;
-datesInRange(from,to).forEach(d=>{
-filteredEntries.filter(e=>occursOn(e,d)).forEach(e=>{total+=e.amount;});
-});
-return total*(pDays/365);
-},[filteredEntries,displayPeriod,actualsMode,syncedTransactions,catFilter]);
+return{value:scheduledForRange(allExpEntries,from,new Date(),entryFilter)*(pDays/365),days:null};
+},[isAllYears,isYearly,displayPeriod,actualsMode,syncedTransactions,txFilter,allExpEntries,entryFilter]);
+const rollingAvg=avgInfo.value;
 
-const budgetTotal=useMemo(()=>{
-if(isAllYears||!actualsMode)return 0;
-const pDays=PERIODS.find(p=>p.key===displayPeriod)?.days||30.44;
-return entries.filter(e=>
-e.type==='expense'&&
-e.recur!=='One-off'&&
-!SAVINGS_CATS.has(e.category)&&
-(catFilter==='All Expenses'||e.category===catFilter)
-).reduce((s,e)=>s+periodAmt(e,pDays),0);
-},[entries,displayPeriod,catFilter,isAllYears,actualsMode]);
+// Budget (this period): everything scheduled to fall due between the period's start and end.
+const periodBounds=useMemo(()=>{if(isAllYears)return null;if(isYearly){const y=parseDt(todayStr).getFullYear();return{start:new Date(y,0,1),end:new Date(y,11,31)};}const r=getPeriodRange(displayPeriod,0);return{start:r.start,end:r.fullEnd};},[isAllYears,isYearly,displayPeriod]);
+const budgetTotal=useMemo(()=>periodBounds?scheduledForRange(allExpEntries,periodBounds.start,periodBounds.end,entryFilter):0,[periodBounds,allExpEntries,entryFilter]);
 
 const cumulativeData=useMemo(()=>{let sum=0;return bars.map(b=>{sum+=b.val;return sum;});},[bars]);
-const projection=useMemo(()=>{
-if(!showProj||isAllYears||displayPeriod==='weekly')return null;
-if(isYearly&&!actualsMode)return null;
+// Projection: Actuals use the same calculation as the pace line (spent so far + the usual rest of the
+// period); Budget mode projects the scheduled total.
+const projInfo=useMemo(()=>{
+if(isAllYears)return null;
+if(actualsMode)return projectPeriodSpend(syncedTransactions,isYearly?'yearly':displayPeriod,txFilter);
+return{projected:budgetTotal,periods:null};
+},[isAllYears,isYearly,displayPeriod,actualsMode,syncedTransactions,txFilter,budgetTotal]);
+const projection=showProj&&projInfo&&projInfo.projected!=null?projInfo.projected:null;
 
-if(actualsMode&&syncedTransactions.length>0){
-const start=getPeriodStart(displayPeriod);
-const todayMidnight=new Date(today.getFullYear(),today.getMonth(),today.getDate());
-const daysElapsed=Math.max(1,Math.round((todayMidnight-start)/86400000)+1);
-const monthsElapsed=isYearly?Math.max(1,today.getMonth()+1):daysElapsed;
-const startStr=dateKey(start);
-const totalDays=isYearly?12:bars.length;
-const remainingDays=Math.max(0,totalDays-(isYearly?monthsElapsed:daysElapsed));
-const periodTxns=syncedTransactions.filter(t=>
-isOutflowTx(t)&&
-t.date>=startStr&&
-t.date<=todayStr&&
-(catFilter==='All Expenses'||t.ledgerlyCategory===catFilter)
-);
-const actualSpendSoFar=periodTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
-const recurringEntries=entries.filter(e=>
-e.type==='expense'&&
-e.recur!=='One-off'&&
-e.recur!=='Variable'&&
-!SAVINGS_CATS.has(e.category)&&
-FIXED_CATS.has(e.category)&&
-(catFilter==='All Expenses'||e.category===catFilter)
-);
-const recurringCats=new Set(recurringEntries.map(e=>e.category));
-let remainingRecurring=0;
-if(isYearly){
-const daysLeftInMonth=new Date(today.getFullYear(),today.getMonth()+1,0).getDate()-today.getDate();
-const remainingCurrentMonthDays=Array.from({length:daysLeftInMonth},(_,i)=>new Date(today.getFullYear(),today.getMonth(),today.getDate()+i+1));
-recurringEntries.forEach(e=>{remainingCurrentMonthDays.forEach(d=>{if(occursOn(e,d))remainingRecurring+=e.amount;});});
-const currentMonth=today.getMonth();
-Array.from({length:remainingDays},(_,i)=>{
-const monthIndex=currentMonth+i+1;
-const daysInMonth=new Date(today.getFullYear(),monthIndex+1,0).getDate();
-const monthDays=Array.from({length:daysInMonth},(_,d)=>new Date(today.getFullYear(),monthIndex,d+1));
-recurringEntries.forEach(e=>{monthDays.forEach(d=>{if(occursOn(e,d))remainingRecurring+=e.amount;});});
-});
-}else{
-const remainingDaysArray=Array.from({length:remainingDays},(_,i)=>{const d=new Date(todayMidnight);d.setDate(d.getDate()+i+1);return d;});
-recurringEntries.forEach(e=>{remainingDaysArray.forEach(d=>{if(occursOn(e,d))remainingRecurring+=e.amount;});});
-}
-const discretionaryTxns=periodTxns.filter(t=>!recurringCats.has(t.ledgerlyCategory));
-const dailyDiscretionary=Array.from({length:isYearly?monthsElapsed:daysElapsed},(_,i)=>{
-if(isYearly){
-const mStr=`${today.getFullYear()}-${pad(i+1)}`;
-return discretionaryTxns.filter(t=>t.date.startsWith(mStr)).reduce((s,t)=>s+Math.abs(t.amount),0);
-}
-const d=new Date(start);d.setDate(d.getDate()+i);
-const dStr=dateKey(d);
-return discretionaryTxns.filter(t=>t.date===dStr).reduce((s,t)=>s+Math.abs(t.amount),0);
-});
-const sorted=[...dailyDiscretionary].sort((a,b)=>a-b);
-const mid=Math.floor(sorted.length/2);
-const median=sorted.length%2!==0?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
-const threshold=median*3;
-const normalBuckets=dailyDiscretionary.filter(d=>d<=threshold);
-const outlierTotal=dailyDiscretionary.filter(d=>d>threshold).reduce((s,d)=>s+d,0);
-const normalTotal=normalBuckets.reduce((s,d)=>s+d,0);
-const normalCount=Math.max(normalBuckets.length,1);
-const discretionaryRate=normalTotal/normalCount;
-const discretionaryProjection=discretionaryRate*remainingDays+outlierTotal;
-return actualSpendSoFar+remainingRecurring+discretionaryProjection;
-}
-
-const pDays=(PERIODS.find(p=>p.key===displayPeriod)?.days||30.44);
-const relevantEntries=entries.filter(e=>e.type==='expense');
-let val=0;
-const periodStart=new Date();periodStart.setDate(periodStart.getDate()-Math.round(pDays)+1);
-const periodEnd=new Date(periodStart);periodEnd.setDate(periodEnd.getDate()+Math.round(pDays)-1);
-datesInRange(periodStart,periodEnd).forEach(d=>{
-if(catFilter==='All Expenses')relevantEntries.filter(e=>occursOn(e,d)).forEach(e=>{val+=e.amount;});
-else relevantEntries.filter(e=>e.category===catFilter&&occursOn(e,d)).forEach(e=>{val+=e.amount;});
-});
-return val;
-},[showProj,entries,displayPeriod,catFilter,isYearly,isAllYears,actualsMode,syncedTransactions,bars]);
-
-const maxCumul=showCumul&&!isAllYears?Math.max(...cumulativeData,0):0;
+const maxCumul=(showCumul||showProj)&&!isAllYears?Math.max(...cumulativeData,0):0;
 const maxVal=Math.max(...bars.map(b=>b.val),showAvg&&!isAllYears?rollingAvg:0,projection||0,showBudget&&!isAllYears?budgetTotal:0,maxCumul,1);
 const mostVal=Math.max(...bars.map(b=>b.val));
 const mostBar=bars.find(b=>b.val===mostVal&&b.val>0);
@@ -836,7 +778,10 @@ const W=320,H=120,PAD=20,barW=Math.max(1,(W-PAD*2)/bars.length-1);
 const xOf=i=>PAD+i*(W-PAD*2)/bars.length;
 const yOf=v=>H-PAD-(v/maxVal)*(H-PAD*2);
 const avgY=yOf(rollingAvg);
-const cumulativePts=useMemo(()=>bars.map((b,i)=>({x:xOf(i)+barW/2,y:yOf(cumulativeData[i])})),[bars,cumulativeData,showCumul,showProj,projection,showAvg,rollingAvg,showBudget,budgetTotal]);
+const lastActualIdx=actualsMode?(()=>{const f=bars.findIndex(b=>b.isFuture);return f<0?bars.length-1:f-1;})():bars.length-1;
+const cumulativePts=bars.map((b,i)=>({x:xOf(i)+barW/2,y:yOf(cumulativeData[i])})).slice(0,Math.max(0,lastActualIdx+1));
+const showCumulLine=(showCumul||showProj)&&!isAllYears;
+const projTail=projection!=null&&actualsMode&&lastActualIdx<bars.length-1&&cumulativePts.length?{x1:cumulativePts[cumulativePts.length-1].x,y1:cumulativePts[cumulativePts.length-1].y,x2:xOf(bars.length-1)+barW/2,y2:yOf(projection)}:null;
 
 const allYearsAvg=useMemo(()=>{
 if(!isAllYears)return 0;
@@ -864,16 +809,11 @@ const toggles=isAllYears?[
 {label:"Stack",active:showStacked,set:setShowStacked},
 {label:"Avg",active:showAllTimeAvg,set:setShowAllTimeAvg},
 {label:"Trend",active:showAllTimeTrend,set:setShowAllTimeTrend},
-]:displayPeriod==='weekly'?[
-{label:"Stack",active:showStacked,set:setShowStacked},
-{label:"Cumul.",active:showCumul,set:setShowCumul},
-{label:"Avg",active:showAvg,set:setShowAvg},
-...(actualsMode?[{label:"Bdg",active:showBudget,set:setShowBudget}]:[]),
 ]:[
 {label:"Stack",active:showStacked,set:setShowStacked},
 {label:"Cumul.",active:showCumul,set:setShowCumul},
 {label:"Avg",active:showAvg,set:setShowAvg},
-...(actualsMode?[{label:"Bdg",active:showBudget,set:setShowBudget}]:[]),
+{label:"Budget (this period)",active:showBudget,set:setShowBudget},
 {label:"Proj.",active:showProj,set:setShowProj},
 ];
 
@@ -901,13 +841,14 @@ return(
 </div>
 </div>
 {openCat&&<div style={{position:"fixed",inset:0,zIndex:40}} onClick={()=>setOpenCat(false)}/>}
-{(mostBar||leastBar)&&(
+{(mostBar||leastBar||showAvg||showProj||showBudget)&&(
 <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
 {mostBar&&<div style={{background:C.border,borderRadius:8,padding:"4px 9px",fontSize:11}}><span style={{color:C.t3}}>↑ </span><Mono color={C.red} size={11}>{fmtS(mostBar.val)}</Mono><span style={{color:C.t4,marginLeft:4}}>{mostBar.label}</span></div>}
 {leastBar&&<div style={{background:C.border,borderRadius:8,padding:"4px 9px",fontSize:11}}><span style={{color:C.t3}}>↓ </span><Mono color={C.green} size={11}>{fmtS(leastBar.val)}</Mono><span style={{color:C.t4,marginLeft:4}}>{leastBar.label}</span></div>}
-{showAvg&&rollingAvg>0&&<div style={{background:C.border,borderRadius:8,padding:"4px 9px",fontSize:11}}><span style={{color:C.t3}}>1-yr avg </span><Mono color={C.green} size={11}>{fmtS(rollingAvg)}</Mono></div>}
-{showProj&&projection!=null&&!isAllYears&&<div style={{background:C.border,borderRadius:8,padding:'4px 9px',fontSize:11}}><span style={{color:C.t3}}>Proj. </span><Mono color={C.amber} size={11}>{fmtS(projection)}</Mono></div>}
-{showBudget&&budgetTotal>0&&!isAllYears&&<div style={{background:C.border,borderRadius:8,padding:'4px 9px',fontSize:11}}><span style={{color:C.t3}}>Budget </span><Mono color={C.purple} size={11}>{fmtS(budgetTotal)}</Mono></div>}
+{showAvg&&rollingAvg>0&&<div style={{background:C.border,borderRadius:8,padding:"4px 9px",fontSize:11}}><span style={{color:C.t3}}>Avg </span><Mono color={C.green} size={11}>{fmtS(rollingAvg)}</Mono>{avgInfo.days!=null&&<span style={{color:C.t4,marginLeft:4}}>{avgInfo.days<365?`based on ${avgInfo.days} days`:'last 12 months'}</span>}</div>}
+{showProj&&projection!=null&&!isAllYears&&<div style={{background:C.border,borderRadius:8,padding:'4px 9px',fontSize:11}}><span style={{color:C.t3}}>Proj. </span><Mono color={C.amber} size={11}>{fmtS(projection)}</Mono>{actualsMode&&projInfo&&<span style={{color:C.t4,marginLeft:4}}>last {projInfo.periods} {isYearly?'year':PWORD[displayPeriod]}{projInfo.periods===1?'':'s'}</span>}</div>}
+{showProj&&actualsMode&&projInfo&&projInfo.projected==null&&!isAllYears&&<div style={{background:C.border,borderRadius:8,padding:'4px 9px',fontSize:11,color:C.t4}}>Proj. needs one full past {isYearly?'year':PWORD[displayPeriod]}</div>}
+{showBudget&&!isAllYears&&<div style={{background:C.border,borderRadius:8,padding:'4px 9px',fontSize:11}}><span style={{color:C.t3}}>Budget (this period) </span><Mono color={C.purple} size={11}>{fmtS(budgetTotal)}</Mono></div>}
 </div>
 )}
 <div style={{overflowX:"auto",paddingBottom:6}}>
@@ -928,7 +869,8 @@ return(
 <rect x={PAD+34} y={yOf(budgetTotal)-8} width={44} height={16} rx={3} fill={C.card}/>
 <text x={PAD+38} y={yOf(budgetTotal)} fill={C.purple} fontSize={8} fontWeight="700" dominantBaseline="middle" textAnchor="start">budget</text>
 </>}
-{showCumul&&!isAllYears&&cumulativePts.length>1&&<polyline points={cumulativePts.map(p=>`${p.x},${p.y}`).join(" ")} fill="none" stroke={C.cyan} strokeWidth={1.5} opacity={.7}/>}
+{showCumulLine&&cumulativePts.length>1&&<polyline className="cumul-line" points={cumulativePts.map(p=>`${p.x},${p.y}`).join(" ")} fill="none" stroke={C.cyan} strokeWidth={1.5} opacity={.7}/>}
+{projTail&&<line className="proj-tail" x1={projTail.x1} y1={projTail.y1} x2={projTail.x2} y2={projTail.y2} stroke={C.amber} strokeWidth={1.5} strokeDasharray="4 3"/>}
 {bars.map((b,i)=>{
 const x=xOf(i);
 if(showStacked&&catFilter==="All Expenses"){
@@ -974,6 +916,7 @@ return(
 })()}
 </svg>
 </div>
+<div style={{fontSize:10,color:C.t5,marginBottom:4}}>Money leaving your accounts. Bills paid from sinking funds appear when paid.</div>
 <div style={{display:'flex',gap:8,flexWrap:'wrap',fontSize:10,color:C.t3}}>
 {showStacked&&stackCats.filter(c=>bars.some(b=>(b.bycat[c]||0)>0)).map(c=><div key={c} style={{display:'flex',alignItems:'center',gap:4}}><span style={{width:8,height:8,background:CAT_COLORS[c]||C.t2,borderRadius:2,display:'inline-block'}}/>{c}</div>)}
 </div>
@@ -3999,31 +3942,14 @@ const actualFreedomRate=actualRates?.freedomRate??0;
 const actualByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')).forEach(t=>{const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const actualIncByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='income').forEach(t=>{const c=t.ledgerlyCategory||'Other Income';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const hasActualData=periodTransactions.length>0;
-// Pace: compare spend so far with the last 3 full periods at the same day of the period.
+// Pace: spend so far vs the last 3 full periods at the same day (shared with the daily chart's projection).
 const pace=useMemo(()=>{
 if(!actualsMode||actualsOffset!==0||!['weekly','fortnightly','monthly'].includes(displayPeriod))return null;
-const today0=parseDt(todayStr);
-const d=Math.round((today0-periodRange.start)/86400000)+1;
-const past=[];
-// Only periods that start on or after the earliest stored transaction (partial periods would understate "usual").
-const earliestTx=syncedTransactions.length?syncedTransactions.reduce((a,t)=>t.date<a?t.date:a,syncedTransactions[0].date):null;
-for(let k=1;k<=3;k++){
-const r=getPeriodRange(displayPeriod,-k);
-if(!earliestTx||dateKey(r.start)<earliestTx)continue;
-const txs=getTransactionsForPeriod(syncedTransactions,r);
-if(!txs.length)continue;
-const cut=new Date(r.start);cut.setDate(cut.getDate()+d-1);const cutKey=dateKey(cut);
-const exp=txs.filter(isTrueExpTx);
-const byNow=exp.filter(t=>t.date<=cutKey).reduce((s,t)=>s+Math.abs(t.amount),0);
-const rest=exp.filter(t=>t.date>cutKey).reduce((s,t)=>s+Math.abs(t.amount),0);
-past.push({byNow,rest});
-}
-if(!past.length)return null;
-const usual=past.reduce((s,p)=>s+p.byNow,0)/past.length;
-const restAvg=past.reduce((s,p)=>s+p.rest,0)/past.length;
-const spent=actualTrueExp;
+const pr=projectPeriodSpend(syncedTransactions,displayPeriod,isTrueExpTx);
+if(!pr||!pr.periods)return null;
+const spent=pr.spent,usual=pr.usual;
 const color=spent<=usual*1.05?C.green:spent<=usual*1.2?C.amber:C.red;
-return{day:d,length:periodRange.length,spent,usual,restAvg,color,periods:past.length,projectedLeftOver:actualIncome-(spent+restAvg)};
+return{day:pr.d,length:pr.length,spent,usual,restAvg:pr.restAvg,color,periods:pr.periods,projected:pr.projected,projectedLeftOver:actualIncome-pr.projected};
 },[actualsMode,actualsOffset,displayPeriod,periodRange,syncedTransactions,actualTrueExp,actualIncome]);
 // Monthly view with fortnightly pay: flag months with three paydays.
 const threePayMonth=useMemo(()=>{
