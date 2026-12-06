@@ -3391,6 +3391,8 @@ function TrendsCard({transactions,kiwisaverCfg,repaymentSplits}){
 const[open,setOpen]=useState(false);
 const[on,setOn]=useState({savingsRate:true,freedomRate:true,homeEquityRate:true,expenseRatio:true});
 const[hover,setHover]=useState(null);
+const[show100,setShow100]=useState(()=>{try{return localStorage.getItem('ft_trends100')==='1';}catch{return false;}});
+const toggle100=()=>setShow100(v=>{const n=!v;try{localStorage.setItem('ft_trends100',n?'1':'0');}catch{}return n;});
 const pts=useMemo(()=>{
 if(!transactions.length)return[];
 const earliest=transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date);
@@ -3401,10 +3403,24 @@ return out;
 if(!pts.length)return null;
 const W=360,H=150,L=30,R=8,T=10,B=20;
 const vals=pts.flatMap(p=>RATE_DEFS.filter(d=>on[d.k]).map(d=>p[d.k])).filter(v=>v!=null);
-const yMax=Math.max(50,Math.ceil(Math.max(0,...vals)/25)*25);
+const yMax=Math.max(50,Math.ceil(Math.max(0,...vals,show100?100:0)/25)*25);
 const x=i=>L+(pts.length>1?i/(pts.length-1):.5)*(W-L-R);
 const yy=v=>T+(1-Math.min(v,yMax)/yMax)*(H-T-B);
 const full=pts.filter(p=>!p.soFar).length;
+// Gap between the 100% line and the Expense Ratio: one shape per month-to-month segment, split
+// exactly where the line crosses 100% so each piece is all under (green) or all over (red).
+const shading=[];
+if(show100&&on.expenseRatio){
+const y100=yy(100);
+for(let i=0;i<pts.length-1;i++){
+const v0=pts[i].expenseRatio,v1=pts[i+1].expenseRatio;if(v0==null||v1==null)continue;
+const x0=x(i),x1=x(i+1),soFar=!!pts[i+1].soFar;
+const poly=(ptsArr,over)=>shading.push({points:ptsArr.map(([a,b])=>`${a.toFixed(2)},${b.toFixed(2)}`).join(' '),over,soFar,seg:i});
+if((v0-100)*(v1-100)<0){const t=(100-v0)/(v1-v0),xc=x0+t*(x1-x0);
+poly([[x0,y100],[x0,yy(v0)],[xc,y100]],v0>100);poly([[xc,y100],[x1,yy(v1)],[x1,y100]],v1>100);}
+else poly([[x0,y100],[x0,yy(v0)],[x1,yy(v1)],[x1,y100]],v0>100||v1>100);
+}
+}
 const seg=(k,from,to)=>{let d='',pen=false;for(let i=from;i<=to;i++){const v=pts[i][k];if(v==null){pen=false;continue;}d+=`${pen?'L':'M'}${x(i).toFixed(1)},${yy(v).toFixed(1)} `;pen=true;}return d;};
 return(
 <div className="card">
@@ -3413,9 +3429,16 @@ return(
 <span style={{color:C.t4,fontSize:16,transform:open?'rotate(180deg)':'none',transition:'transform .2s'}}>▾</span>
 </div>
 {open&&<div style={{marginTop:12}}>
-<div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:8}}>{RATE_DEFS.map(d=><button key={d.k} onClick={()=>setOn(o=>({...o,[d.k]:!o[d.k]}))} className="rb" style={{fontSize:11,padding:'4px 9px',color:on[d.k]?d.c:C.t5,borderColor:on[d.k]?d.c:C.border}}>{d.l}</button>)}</div>
+<div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:8}}>{RATE_DEFS.map(d=><button key={d.k} onClick={()=>setOn(o=>({...o,[d.k]:!o[d.k]}))} className="rb" style={{fontSize:11,padding:'4px 9px',color:on[d.k]?d.c:C.t5,borderColor:on[d.k]?d.c:C.border}}>{d.l}</button>)}
+<button onClick={toggle100} className="rb" aria-pressed={show100} style={{fontSize:11,padding:'4px 9px',color:show100?C.t1:C.t5,borderColor:show100?C.t2:C.border}}>100% line</button></div>
 <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{display:'block'}} onMouseLeave={()=>setHover(null)} onMouseMove={e=>{const rc=e.currentTarget.getBoundingClientRect();const mx=(e.clientX-rc.left)*W/rc.width;const i=Math.round((mx-L)/((W-L-R)/Math.max(1,pts.length-1)));setHover(Math.max(0,Math.min(pts.length-1,i)));}}>
-{[0,.5,1].map(f=><g key={f}><line x1={L} x2={W-R} y1={yy(yMax*f)} y2={yy(yMax*f)} stroke={C.border}/><text x={L-4} y={yy(yMax*f)+3} fill={C.t5} fontSize={8} textAnchor="end">{yMax*f}%</text></g>)}
+<defs>
+{[['trHatchKept',C.green],['trHatchOver',C.red]].map(([id,c])=>(
+<pattern key={id} id={id} width={5} height={5} patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width={5} height={5} fill={c} opacity={.12}/><line x1={0} y1={0} x2={0} y2={5} stroke={c} strokeWidth={1.4} opacity={.55}/></pattern>))}
+</defs>
+{[0,.5,1].map(f=><g key={f}><line x1={L} x2={W-R} y1={yy(yMax*f)} y2={yy(yMax*f)} stroke={C.border}/>{!(show100&&Math.abs(yMax*f-100)<1e-9)&&<text x={L-4} y={yy(yMax*f)+3} fill={C.t5} fontSize={8} textAnchor="end">{yMax*f}%</text>}</g>)}
+{shading.map((sh,i)=><polygon key={i} className="tr-gap" data-over={sh.over?'1':'0'} data-seg={sh.seg} points={sh.points} fill={`url(#${sh.over?'trHatchOver':'trHatchKept'})`} opacity={sh.soFar?.45:1}/>)}
+{show100&&<g><line x1={L} x2={W-R} y1={yy(100)} y2={yy(100)} stroke={C.t2} strokeWidth={1} strokeDasharray="4 3"/><text x={L-4} y={yy(100)+3} fill={C.t2} fontSize={8} textAnchor="end">100%</text></g>}
 {RATE_DEFS.filter(d=>on[d.k]).map(d=>{const lastFull=pts.length-1-(pts[pts.length-1].soFar?1:0);return(<g key={d.k}>
 <path d={seg(d.k,0,lastFull)} fill="none" stroke={d.c} strokeWidth={1.75}/>
 {pts[pts.length-1].soFar&&lastFull>=0&&<path d={seg(d.k,lastFull,pts.length-1)} fill="none" stroke={d.c} strokeWidth={1.75} strokeDasharray="3 3"/>}
@@ -3424,6 +3447,10 @@ return(
 {pts.map((p,i)=>(i===0||i===pts.length-1||i%3===0)?<text key={i} x={x(i)} y={H-6} fill={p.soFar?C.t3:C.t5} fontSize={8} textAnchor={i===0?'start':i===pts.length-1?'end':'middle'}>{p.soFar?'so far':p.label}</text>:null)}
 {hover!=null&&<line x1={x(hover)} x2={x(hover)} y1={T} y2={H-B} stroke={C.t4} strokeDasharray="2 2"/>}
 </svg>
+{shading.length>0&&<div style={{display:'flex',gap:14,fontSize:10,color:C.t3,marginTop:4}}>
+<span style={{display:'flex',alignItems:'center',gap:4}}><svg width={12} height={10}><rect width={12} height={10} fill="url(#trHatchKept)"/></svg>Gap kept</span>
+<span style={{display:'flex',alignItems:'center',gap:4}}><svg width={12} height={10}><rect width={12} height={10} fill="url(#trHatchOver)"/></svg>Overspent</span>
+</div>}
 {hover!=null&&<div style={{background:C.border,borderRadius:10,padding:'8px 12px',marginTop:6,display:'flex',gap:14,flexWrap:'wrap',fontSize:11}}>
 <div style={{minWidth:'100%',fontWeight:700,color:C.t1,fontSize:12}}>{pts[hover].label}{pts[hover].soFar?' · so far':''}</div>
 {RATE_DEFS.map(d=><div key={d.k}><div style={{color:C.t3,fontSize:10}}>{d.l}</div><Mono color={d.c} size={12}>{fmtPct(pts[hover][d.k])}</Mono></div>)}
