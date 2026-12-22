@@ -1925,27 +1925,27 @@ const GROWTH_PRESETS=[{l:'Conservative',v:20},{l:'Moderate',v:40},{l:'Balanced',
 function AllocationCard({assets,updateAsset,retirementCfg,setRetirementCfg}){
 const[open,setOpen]=useState(false);
 const ff=assets.filter(a=>a.splitCategory==='freedom_fund'||a.isKiwiSaver);
-const target=cfgNum(retirementCfg.targetGrowthPct,80);
+const target=cfgNum(retirementCfg.targetGrowthPct,null);
 const split=list=>{const w=list.filter(a=>a.growthPct!=null&&String(a.growthPct).trim()!==''&&num(a.value)>0);const tot=w.reduce((s,a)=>s+num(a.value),0);return{total:tot,growth:tot>0?w.reduce((s,a)=>s+num(a.value)*Number(a.growthPct),0)/tot:null,missing:list.length-w.length};};
 const all=split(ff),acc=split(ff.filter(a=>!a.isKiwiSaver)),ks=split(ff.filter(a=>a.isKiwiSaver));
-const gap=all.growth!=null?all.growth-target:0;
+const gap=all.growth!=null&&target!=null?all.growth-target:0;
 const bar=(lbl,sp)=>sp.growth==null?null:(
 <div key={lbl} style={{marginBottom:10}}>
 <div style={{display:'flex',justifyContent:'space-between',fontSize:11,color:C.t3,marginBottom:3}}><span>{lbl} <span style={{color:C.t5}}>{fmtS(sp.total)}</span></span><span><span style={{color:C.green}}>{fmtN(Math.round(sp.growth*10)/10)}% growth</span> · {fmtN(Math.round((100-sp.growth)*10)/10)}% defensive</span></div>
 <div style={{position:'relative',height:10,background:'rgba(6,182,212,.35)',borderRadius:5,overflow:'hidden'}}><div style={{height:'100%',width:`${sp.growth}%`,background:C.green}}/></div>
-<div style={{position:'relative',height:0}}><div style={{position:'absolute',left:`${target}%`,top:-12,width:2,height:14,background:C.amber}}/></div>
+{target!=null&&<div style={{position:'relative',height:0}}><div style={{position:'absolute',left:`${target}%`,top:-12,width:2,height:14,background:C.amber}}/></div>}
 </div>);
 return(
 <div className="card" style={{marginTop:-12}}>
 <div onClick={()=>setOpen(v=>!v)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'}}>
-<div><div style={{fontSize:13,fontWeight:700,color:C.t1}}>Asset allocation</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>{all.growth==null?'Set a growth % on your Freedom Fund assets':`${fmtN(Math.round(all.growth*10)/10)}% growth vs ${fmtN(target)}% target`}</div></div>
+<div><div style={{fontSize:13,fontWeight:700,color:C.t1}}>Asset allocation</div><div style={{fontSize:11,color:C.t4,marginTop:2}}>{all.growth==null?'Set a growth % on your Freedom Fund assets':`${fmtN(Math.round(all.growth*10)/10)}% growth${target!=null?` vs ${fmtN(target)}% target`:''}`}</div></div>
 <span style={{color:C.t4,fontSize:16,transform:open?'rotate(180deg)':'none',transition:'transform .2s'}}>▾</span>
 </div>
 {open&&<div style={{borderTop:`1px solid ${C.border}`,marginTop:14,paddingTop:14}}>
 {bar('All',all)}{bar('Accessible',acc)}{bar('KiwiSaver',ks)}
 {all.growth!=null&&Math.abs(gap)>5&&<div style={{fontSize:12,color:C.amber,marginBottom:10}}>{fmtN(Math.round(Math.abs(gap)*10)/10)} points {gap>0?'above':'below'} target: about {fmtS(Math.abs(gap)/100*all.total)} to move to {gap>0?'defensive':'growth'}</div>}
 {all.missing>0&&<div style={{fontSize:10,color:C.t5,marginBottom:10}}>{all.missing} asset{all.missing===1?'':'s'} without a growth % aren't counted.</div>}
-<div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12}}><label style={{fontSize:11,color:C.t3}}>Target growth %</label><input className="fi" type="text" inputMode="decimal" value={retirementCfg.targetGrowthPct??'80'} onFocus={e=>e.target.select()} onChange={e=>setRetirementCfg(c=>({...c,targetGrowthPct:typed(e)}))} style={{padding:'5px 8px',width:70}}/></div>
+<div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12}}><label style={{fontSize:11,color:C.t3}}>Target growth %</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 80" value={retirementCfg.targetGrowthPct??''} onFocus={e=>e.target.select()} onChange={e=>setRetirementCfg(c=>({...c,targetGrowthPct:typed(e)}))} style={{padding:'5px 8px',width:70}}/></div>
 {ff.map(a=>{const g=a.growthPct==null?'':String(a.growthPct);const preset=GROWTH_PRESETS.find(p=>String(p.v)===g);const sel=g===''?'':preset?String(preset.v):'custom';return(
 <div key={a.id} style={{display:'grid',gridTemplateColumns:'1.4fr 1.2fr .7fr',gap:6,alignItems:'center',marginBottom:6}}>
 <div style={{fontSize:12,color:C.t2,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{a.label}{a.isKiwiSaver&&<span style={{fontSize:9,color:C.cyan}}> KS</span>} <span style={{color:C.t5,fontSize:10}}>{fmtSnum(a.value)}</span></div>
