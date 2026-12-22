@@ -155,6 +155,10 @@ let n=0;const last=new Date(year,month+1,0).getDate();
 for(let day=1;day<=last;day++){const d=new Date(year,month,day);const k=Math.round((d-PAY_CYCLE_ANCHOR)/86400000);if(((k%14)+14)%14===0)n++;}
 return n;
 }
+// Typed amounts: "$1,234" means 1234.
+const plainNum=v=>String(v??'').replace(/[$,\s]/g,'');
+const typed=e=>plainNum(e.target.value);
+const num=v=>{const n=Number(plainNum(v));return isFinite(n)?n:0;};
 const parseDt=s=>{const[y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d);};
 
 function varActual(e,mk){
@@ -414,12 +418,12 @@ const monthEnd=(y,m)=>new Date(y,m+1,0);
 
 // ── FI ENGINE (all figures in today's dollars) ────────────────
 const DEFAULT_ENDING_CATS=["Mortgage","Debt Repayment"];
-const accessibleTotalOf=assets=>assets.filter(a=>a.splitCategory==='freedom_fund'&&!a.isKiwiSaver).reduce((s,a)=>s+(Number(a.value)||0),0);
-const kiwisaverTotalOf=assets=>assets.filter(a=>a.isKiwiSaver).reduce((s,a)=>s+(Number(a.value)||0),0);
+const accessibleTotalOf=assets=>assets.filter(a=>a.splitCategory==='freedom_fund'&&!a.isKiwiSaver).reduce((s,a)=>s+num(a.value),0);
+const kiwisaverTotalOf=assets=>assets.filter(a=>a.isKiwiSaver).reduce((s,a)=>s+num(a.value),0);
 function weightedFeePct(assets){
-const ff=assets.filter(a=>a.splitCategory==='freedom_fund'&&a.feeOcf!=null&&a.feeOcf!==''&&(Number(a.value)||0)>0);
-const base=ff.reduce((s,a)=>s+(Number(a.value)||0),0);
-return base>0?ff.reduce((s,a)=>s+(Number(a.value)||0)*(Number(a.feeOcf)||0),0)/base:0;
+const ff=assets.filter(a=>a.splitCategory==='freedom_fund'&&a.feeOcf!=null&&a.feeOcf!==''&&num(a.value)>0);
+const base=ff.reduce((s,a)=>s+num(a.value),0);
+return base>0?ff.reduce((s,a)=>s+num(a.value)*(Number(a.feeOcf)||0),0)/base:0;
 }
 const isSpendTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&t.fundedFromTreat!=='sinking'&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 // Sum matching transactions over the last windowDays, annualised by the days actually covered
@@ -533,7 +537,7 @@ const scheds=portions.map(p=>{const st=portionTodayState(p,loanCfg,transactions,
 const today=parseDt(todayStr);
 return years=>{const d=new Date(today);d.setFullYear(d.getFullYear()+years);return scheds.reduce((s,x)=>s+balanceAtDate(x.schedule,x.start,d),0)/Math.pow(1+inflationPct/100,years);};
 }
-const cfgNum=(v,dflt)=>{if(v==null||String(v).trim()==='')return dflt;const n=Number(v);return isFinite(n)?n:dflt;};
+const cfgNum=(v,dflt)=>{if(v==null||String(v).trim()==='')return dflt;const n=Number(plainNum(v));return isFinite(n)?n:dflt;};
 // The one text for a Freedom date, used by the Overview line and the monthly review.
 const freedomDateLabel=plan=>!plan||!plan.ready?null:plan.result.reached?`${plan.freedomYear} (age ${fmtN(plan.result.age)})`:'not reached at current rate';
 function buildFreedomPlan({assets,entries,transactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances=[],upcomingPayments=[],accountMap={}}){
@@ -1502,8 +1506,8 @@ return(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:14,marginBottom:12}}>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}}>
 <div style={{gridColumn:'1/-1'}}><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Name</label><input className="fi" placeholder="e.g. Car insurance" value={value.name} onChange={e=>onChange(f=>({...f,name:e.target.value}))} style={{padding:'8px 12px'}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Total amount ($)</label><input className="fi" type="text" inputMode="decimal" value={value.amount} onFocus={e=>e.target.select()} onChange={e=>onChange(f=>({...f,amount:e.target.value}))} style={{padding:'8px 12px'}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Already saved ($)</label><input className="fi" type="text" inputMode="decimal" value={value.saved} onFocus={e=>e.target.select()} onChange={e=>onChange(f=>({...f,saved:e.target.value}))} style={{padding:'8px 12px'}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Total amount ($)</label><input className="fi" type="text" inputMode="decimal" value={value.amount} onFocus={e=>e.target.select()} onChange={e=>onChange(f=>({...f,amount:typed(e)}))} style={{padding:'8px 12px'}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Already saved ($)</label><input className="fi" type="text" inputMode="decimal" value={value.saved} onFocus={e=>e.target.select()} onChange={e=>onChange(f=>({...f,saved:typed(e)}))} style={{padding:'8px 12px'}}/></div>
 <div><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Due date</label><input className="fi" type="date" value={value.dueDate} onChange={e=>onChange(f=>({...f,dueDate:e.target.value}))} style={{padding:'8px 12px'}}/></div>
 <div><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Frequency</label><select className="fi" value={value.recur} onChange={e=>onChange(f=>({...f,recur:e.target.value}))} style={{padding:'8px 12px'}}>{['Weekly','Fortnightly','Monthly','Quarterly','Yearly','One-off'].map(r=><option key={r}>{r}</option>)}</select></div>
 {AKAHU_ENABLED&&akahuBalances.length>0&&<div style={{gridColumn:'1/-1'}}><label style={{fontSize:11,color:C.t3,display:'block',marginBottom:4}}>Link to Akahu account (auto-updates saved amount)</label><select className="fi" value={value.akahuAccountId||''} onChange={e=>onChange(f=>({...f,akahuAccountId:e.target.value}))} style={{padding:'8px 12px'}}><option value=''>— not linked —</option>{akahuBalances.filter(a=>a.type!=='LOAN').map(a=><option key={a.id} value={a.id}>{a.name} — ${a.balance?.toLocaleString('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2})}</option>)}</select></div>}
@@ -1679,12 +1683,12 @@ const lbl={fontSize:11,color:C.t3,display:"block",marginBottom:4};
 return(
 <div style={{borderTop:`1px solid ${C.border}`,paddingTop:10,marginTop:10}}>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
-<div><label style={lbl}>Principal ($)</label><input className="fi" type="text" inputMode="decimal" value={portion.principal} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,principal:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={lbl}>Starting rate (%)</label><input className="fi" type="text" inputMode="decimal" value={portion.annualRate} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,annualRate:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Principal ($)</label><input className="fi" type="text" inputMode="decimal" value={portion.principal} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,principal:typed(e)}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Starting rate (%)</label><input className="fi" type="text" inputMode="decimal" value={portion.annualRate} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,annualRate:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
 <div><label style={lbl}>Fixed until</label><input className="fi" type="date" value={portion.fixedUntil||''} onChange={e=>updatePortion(portion.id,p=>({...p,fixedUntil:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={lbl}>Repayment per payment ($)</label><input className="fi" type="text" inputMode="decimal" placeholder={state?`${state.repayment.toFixed(2)} (${state.repaymentSource==="manual"?"calculated":state.repaymentSource})`:"auto"} value={portion.repaymentOverride??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,repaymentOverride:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Repayment per payment ($)</label><input className="fi" type="text" inputMode="decimal" placeholder={state?`${state.repayment.toFixed(2)} (${state.repaymentSource==="manual"?"calculated":state.repaymentSource})`:"auto"} value={portion.repaymentOverride??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,repaymentOverride:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <div style={{fontSize:10,color:C.t4,marginTop:-8,marginBottom:14}}>Leave blank to use the repayment detected from your linked account, or one calculated for the remaining term. Paid {freqInfo.adj.toLowerCase()}.</div>
 {AKAHU_ENABLED&&<div style={{marginTop:10,marginBottom:14}}>
@@ -1698,8 +1702,8 @@ return(
 <div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:6}}>Offset</div>
 {AKAHU_ENABLED&&akahuBalances.length>0&&<div style={{display:'flex',flexWrap:'wrap',gap:6,marginBottom:8}}>{akahuBalances.filter(a=>a.id!==portion.akahuAccountId&&(a.balance||0)>0).map(a=>{const on=(portion.offsetAccountIds||[]).includes(a.id);return <button key={a.id} onClick={()=>updatePortion(portion.id,p=>({...p,offsetAccountIds:on?(p.offsetAccountIds||[]).filter(x=>x!==a.id):[...(p.offsetAccountIds||[]),a.id]}))} className={`rb ${on?'on':''}`} style={{fontSize:11,padding:'4px 8px'}}>{a.name} {fmtS(a.balance||0)}</button>;})}</div>}
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
-<div><label style={lbl}>Manual offset balance ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={portion.offsetManual??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,offsetManual:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={lbl}>Offset change per month ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={portion.offsetMonthlyChange??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,offsetMonthlyChange:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Manual offset balance ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={portion.offsetManual??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,offsetManual:typed(e)}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Offset change per month ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={portion.offsetMonthlyChange??''} onFocus={e=>e.target.select()} onChange={e=>updatePortion(portion.id,p=>({...p,offsetMonthlyChange:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <div style={{fontSize:10,color:C.t4,marginTop:4}}>Interest is charged on the loan balance minus the offset. The offset stays the same in projections unless you enter a monthly change.</div>
 </div>
@@ -1709,7 +1713,7 @@ return(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:14,marginBottom:10}}>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
 <div><label style={lbl}>Date of rate change</label><input className="fi" type="date" value={newRate.date} onChange={e=>setNewRate(r=>({...r,date:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={lbl}>New rate (%)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 5.49" value={newRate.rate} onFocus={e=>e.target.select()} onChange={e=>setNewRate(r=>({...r,rate:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>New rate (%)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 5.49" value={newRate.rate} onFocus={e=>e.target.select()} onChange={e=>setNewRate(r=>({...r,rate:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <GradBtn onClick={()=>{if(!newRate.date||newRate.rate===''||!isFinite(Number(newRate.rate)))return;updatePortion(portion.id,p=>({...p,rateChanges:[...(p.rateChanges||[]),{id:Date.now(),date:newRate.date,rate:newRate.rate}].sort((a,b)=>mortgageEventDate(a,start)-mortgageEventDate(b,start))}));setNewRate({date:todayStr,rate:''});setShowRF(false);}}>Add Rate Change</GradBtn>
 </div>
@@ -1728,7 +1732,7 @@ return(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:14,marginBottom:10}}>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
 <div><label style={lbl}>Date of payment</label><input className="fi" type="date" value={newLump.date} onChange={e=>setNewLump(l=>({...l,date:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={lbl}>Amount ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 10000" value={newLump.amount} onFocus={e=>e.target.select()} onChange={e=>setNewLump(l=>({...l,amount:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={lbl}>Amount ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 10000" value={newLump.amount} onFocus={e=>e.target.select()} onChange={e=>setNewLump(l=>({...l,amount:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input className="fi" placeholder="e.g. Tax refund" value={newLump.note} onChange={e=>setNewLump(l=>({...l,note:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 <GradBtn onClick={()=>{if(!newLump.date||!(Number(newLump.amount)>0))return;updatePortion(portion.id,p=>({...p,lumpSums:[...(p.lumpSums||[]),{id:Date.now(),date:newLump.date,amount:newLump.amount,note:newLump.note}]}));setNewLump({date:todayStr,amount:'',note:''});setShowLF(false);}}>Add Lump Sum</GradBtn>
@@ -1809,7 +1813,7 @@ return(
 {open&&<div style={{marginTop:10}}>
 <div style={{fontSize:11,color:C.t3,marginBottom:6}}>Your bank's current rates (%) <span style={{color:ratesAge!=null&&ratesAge>14?C.amber:C.t5}}>{ratesAge==null?'· not entered yet':`· entered ${ratesAge} day${ratesAge===1?'':'s'} ago`}</span></div>
 <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:6,marginBottom:12}}>
-{REFIX_TERMS.map(t=><div key={t.k}><label style={{fontSize:9,color:C.t4,display:'block',marginBottom:2}}>{t.l}</label><input className="fi" type="text" inputMode="decimal" value={rates[t.k]??''} onFocus={e=>e.target.select()} onChange={e=>setRates(t.k,e.target.value)} style={{padding:'5px 8px',fontSize:13}}/></div>)}
+{REFIX_TERMS.map(t=><div key={t.k}><label style={{fontSize:9,color:C.t4,display:'block',marginBottom:2}}>{t.l}</label><input className="fi" type="text" inputMode="decimal" value={rates[t.k]??''} onFocus={e=>e.target.select()} onChange={e=>setRates(t.k,typed(e))} style={{padding:'5px 8px',fontSize:13}}/></div>)}
 </div>
 {options.map((o,oi)=>(
 <div key={oi} style={{background:C.card,border:`1px solid ${best===oi?C.green:C.border}`,borderRadius:10,padding:10,marginBottom:8}}>
@@ -1817,7 +1821,7 @@ return(
 {o.splits.map((sp,si)=>(
 <div key={si} style={{display:'grid',gridTemplateColumns:'1.3fr 1fr .7fr auto',gap:6,marginBottom:6}}>
 <select className="fi" value={sp.term} onChange={e=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.map((y,k)=>k!==si?y:{...y,term:e.target.value})}))} style={{padding:'5px 8px',fontSize:13}}>{REFIX_TERMS.map(t=><option key={t.k} value={t.k}>{t.l}</option>)}</select>
-<input className="fi" type="text" inputMode="decimal" value={sp.value} onFocus={e=>e.target.select()} onChange={e=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.map((y,k)=>k!==si?y:{...y,value:e.target.value})}))} style={{padding:'5px 8px',fontSize:13}}/>
+<input className="fi" type="text" inputMode="decimal" value={sp.value} onFocus={e=>e.target.select()} onChange={e=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.map((y,k)=>k!==si?y:{...y,value:typed(e)})}))} style={{padding:'5px 8px',fontSize:13}}/>
 <select className="fi" value={sp.unit} onChange={e=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.map((y,k)=>k!==si?y:{...y,unit:e.target.value})}))} style={{padding:'5px 6px',fontSize:13}}><option value="%">%</option><option value="$">$</option></select>
 <button onClick={()=>setOptions(os=>os.map((x,j)=>j!==oi?x:{...x,splits:x.splits.filter((_,k)=>k!==si)}))} disabled={o.splits.length<=1} style={{background:'none',border:'none',color:C.t5,cursor:'pointer'}}>×</button>
 </div>))}
@@ -1891,8 +1895,8 @@ return(
 </div>
 {open&&<div style={{marginTop:10}}>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1.3fr',gap:8,marginBottom:10}}>
-<div><label style={lbl}>Extra per fortnight ($)</label><input className="fi" type="text" inputMode="decimal" value={inp.extra} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,extra:e.target.value}))} style={{padding:'6px 10px'}}/></div>
-<div><label style={lbl}>Horizon (year)</label><input className="fi" type="text" inputMode="numeric" placeholder={String(horizonYear)} value={inp.horizon} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,horizon:e.target.value}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Extra per fortnight ($)</label><input className="fi" type="text" inputMode="decimal" value={inp.extra} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,extra:typed(e)}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Horizon (year)</label><input className="fi" type="text" inputMode="numeric" placeholder={String(horizonYear)} value={inp.horizon} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,horizon:typed(e)}))} style={{padding:'6px 10px'}}/></div>
 <div><label style={lbl}>Portion</label><select className="fi" value={pid??''} onChange={e=>setInp(i=>({...i,pid:Number(e.target.value)}))} style={{padding:'6px 10px'}}>{portions.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></div>
 </div>
 {!plan&&<div style={{fontSize:11,color:C.t5}}>Set up your Freedom date on the Net Worth tab first.</div>}
@@ -1919,7 +1923,7 @@ function AllocationCard({assets,updateAsset,retirementCfg,setRetirementCfg}){
 const[open,setOpen]=useState(false);
 const ff=assets.filter(a=>a.splitCategory==='freedom_fund'||a.isKiwiSaver);
 const target=cfgNum(retirementCfg.targetGrowthPct,80);
-const split=list=>{const w=list.filter(a=>a.growthPct!=null&&String(a.growthPct).trim()!==''&&(Number(a.value)||0)>0);const tot=w.reduce((s,a)=>s+(Number(a.value)||0),0);return{total:tot,growth:tot>0?w.reduce((s,a)=>s+(Number(a.value)||0)*Number(a.growthPct),0)/tot:null,missing:list.length-w.length};};
+const split=list=>{const w=list.filter(a=>a.growthPct!=null&&String(a.growthPct).trim()!==''&&num(a.value)>0);const tot=w.reduce((s,a)=>s+num(a.value),0);return{total:tot,growth:tot>0?w.reduce((s,a)=>s+num(a.value)*Number(a.growthPct),0)/tot:null,missing:list.length-w.length};};
 const all=split(ff),acc=split(ff.filter(a=>!a.isKiwiSaver)),ks=split(ff.filter(a=>a.isKiwiSaver));
 const gap=all.growth!=null?all.growth-target:0;
 const bar=(lbl,sp)=>sp.growth==null?null:(
@@ -1938,12 +1942,12 @@ return(
 {bar('All',all)}{bar('Accessible',acc)}{bar('KiwiSaver',ks)}
 {all.growth!=null&&Math.abs(gap)>5&&<div style={{fontSize:12,color:C.amber,marginBottom:10}}>{fmtN(Math.round(Math.abs(gap)*10)/10)} points {gap>0?'above':'below'} target: about {fmtS(Math.abs(gap)/100*all.total)} to move to {gap>0?'defensive':'growth'}</div>}
 {all.missing>0&&<div style={{fontSize:10,color:C.t5,marginBottom:10}}>{all.missing} asset{all.missing===1?'':'s'} without a growth % aren't counted.</div>}
-<div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12}}><label style={{fontSize:11,color:C.t3}}>Target growth %</label><input className="fi" type="text" inputMode="decimal" value={retirementCfg.targetGrowthPct??'80'} onFocus={e=>e.target.select()} onChange={e=>setRetirementCfg(c=>({...c,targetGrowthPct:e.target.value}))} style={{padding:'5px 8px',width:70}}/></div>
+<div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12}}><label style={{fontSize:11,color:C.t3}}>Target growth %</label><input className="fi" type="text" inputMode="decimal" value={retirementCfg.targetGrowthPct??'80'} onFocus={e=>e.target.select()} onChange={e=>setRetirementCfg(c=>({...c,targetGrowthPct:typed(e)}))} style={{padding:'5px 8px',width:70}}/></div>
 {ff.map(a=>{const g=a.growthPct==null?'':String(a.growthPct);const preset=GROWTH_PRESETS.find(p=>String(p.v)===g);const sel=g===''?'':preset?String(preset.v):'custom';return(
 <div key={a.id} style={{display:'grid',gridTemplateColumns:'1.4fr 1.2fr .7fr',gap:6,alignItems:'center',marginBottom:6}}>
-<div style={{fontSize:12,color:C.t2,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{a.label}{a.isKiwiSaver&&<span style={{fontSize:9,color:C.cyan}}> KS</span>} <span style={{color:C.t5,fontSize:10}}>{fmtS(Number(a.value)||0)}</span></div>
+<div style={{fontSize:12,color:C.t2,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{a.label}{a.isKiwiSaver&&<span style={{fontSize:9,color:C.cyan}}> KS</span>} <span style={{color:C.t5,fontSize:10}}>{fmtSnum(a.value)}</span></div>
 <select className="fi" value={sel} onChange={e=>{const v=e.target.value;updateAsset(a.id,'growthPct',v==='custom'?(g||'50'):v);}} style={{padding:'5px 8px',fontSize:12}}><option value="">— not set —</option>{GROWTH_PRESETS.map(p=><option key={p.v} value={String(p.v)}>{p.l} {p.v}</option>)}<option value="custom">Custom</option></select>
-<input className="fi" type="text" inputMode="decimal" value={g} placeholder="%" disabled={sel!=='custom'} onFocus={e=>e.target.select()} onChange={e=>updateAsset(a.id,'growthPct',e.target.value)} style={{padding:'5px 8px',fontSize:12,opacity:sel==='custom'?1:.5}}/>
+<input className="fi" type="text" inputMode="decimal" value={g} placeholder="%" disabled={sel!=='custom'} onFocus={e=>e.target.select()} onChange={e=>updateAsset(a.id,'growthPct',typed(e))} style={{padding:'5px 8px',fontSize:12,opacity:sel==='custom'?1:.5}}/>
 </div>);})}
 {!ff.length&&<div style={{fontSize:11,color:C.t5}}>Tag assets as Freedom Fund (or KiwiSaver) in edit mode.</div>}
 </div>}
@@ -1977,7 +1981,7 @@ const total=deposit-otherBorrowing+repaid+valueChange;
 const loanAccts=new Set(portions.map(p=>p.akahuAccountId).filter(Boolean));
 let nwLoans=liabilities.filter(l=>l.offsetsAssetId&&String(l.offsetsAssetId)===String(house.id));
 if(!nwLoans.length)nwLoans=liabilities.filter(l=>l.akahuAccountId&&loanAccts.has(l.akahuAccountId));
-const nwEquity=nwLoans.length?houseValue-nwLoans.reduce((s,l)=>s+(Number(l.value)||0),0):null;
+const nwEquity=nwLoans.length?houseValue-nwLoans.reduce((s,l)=>s+num(l.value),0):null;
 const mismatch=nwEquity!=null&&Math.abs(nwEquity-total)>=1;
 const rows=[{l:'Deposit',v:deposit,n:`${fmtS(purchase)} price − ${fmtS(purchaseLoan)} borrowed`},...(otherBorrowing>0?[{l:'Other borrowing',v:-otherBorrowing,n:portions.filter(p=>p.notForPurchase).map(p=>p.label).join(', ')}]:[]),{l:'Principal repaid',v:repaid,n:`${fmtS(originalLoan)} − ${fmtS(liveBalance)} owing`},{l:'Value change',v:valueChange,n:`${house.label} ${fmtS(houseValue)} − ${fmtS(purchase)} paid`}];
 return(
@@ -2226,12 +2230,12 @@ return(
 <div style={{fontSize:13,fontWeight:700,color:C.t2,marginBottom:14}}>Loan Settings</div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Start Date</label><input className="fi" type="date" value={loanCfgD.startDate} onChange={e=>setLoanCfgD(d=>({...d,startDate:e.target.value}))} style={{padding:"9px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Term (years)</label><input className="fi" type="text" inputMode="decimal" value={loanCfgD.termYears} onFocus={e=>e.target.select()} onChange={e=>setLoanCfgD(d=>({...d,termYears:e.target.value}))} style={{padding:"9px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Term (years)</label><input className="fi" type="text" inputMode="decimal" value={loanCfgD.termYears} onFocus={e=>e.target.select()} onChange={e=>setLoanCfgD(d=>({...d,termYears:typed(e)}))} style={{padding:"9px 12px"}}/></div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Repayments</label><select className="fi" value={payFreq(loanCfgD.paymentFrequency)} onChange={e=>setLoanCfgD(d=>({...d,paymentFrequency:e.target.value}))} style={{padding:"9px 12px"}}><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option></select></div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>At each refix</label><select className="fi" value={loanCfgD.atRefix==="keepRepayment"?"keepRepayment":"keepEndDate"} onChange={e=>setLoanCfgD(d=>({...d,atRefix:e.target.value}))} style={{padding:"9px 12px"}}><option value="keepEndDate">Keep end date</option><option value="keepRepayment">Keep repayment</option></select></div>
 </div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Purchase price ($)</label><input id="loan-purchase-price" className="fi" type="text" inputMode="decimal" placeholder="e.g. 720000" value={loanCfgD.purchasePrice??''} onFocus={e=>e.target.select()} onChange={e=>setLoanCfgD(d=>({...d,purchasePrice:e.target.value}))} style={{padding:"9px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Purchase price ($)</label><input id="loan-purchase-price" className="fi" type="text" inputMode="decimal" placeholder="e.g. 720000" value={loanCfgD.purchasePrice??''} onFocus={e=>e.target.select()} onChange={e=>setLoanCfgD(d=>({...d,purchasePrice:typed(e)}))} style={{padding:"9px 12px"}}/></div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:5}}>Home (Net Worth asset)</label><select className="fi" value={loanCfgD.houseAssetId??''} onChange={e=>setLoanCfgD(d=>({...d,houseAssetId:e.target.value}))} style={{padding:"9px 12px"}}><option value="">Auto</option>{assets.map(a=><option key={a.id} value={String(a.id)}>{a.label}</option>)}</select></div>
 </div>
 <div style={{fontSize:10,color:C.t4,marginBottom:12,lineHeight:1.5}}>Keep end date: the bank recalculates your repayment at each rate change so the loan still finishes by its original end date. Keep repayment: the repayment stays the same and the term moves.</div>
@@ -2277,8 +2281,8 @@ return(
 </select>
 </div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Extra per payment ($)</label><input className="fi" type="text" inputMode="decimal" value={whatIf.extraPerPayment===0?"":whatIf.extraPerPayment} onFocus={e=>e.target.select()} onChange={e=>setWhatIf(w=>({...w,extraPerPayment:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Lump sum now ($)</label><input className="fi" type="text" inputMode="decimal" value={whatIf.lumpAtStart===0?"":whatIf.lumpAtStart} onFocus={e=>e.target.select()} onChange={e=>setWhatIf(w=>({...w,lumpAtStart:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Extra per payment ($)</label><input className="fi" type="text" inputMode="decimal" value={whatIf.extraPerPayment===0?"":whatIf.extraPerPayment} onFocus={e=>e.target.select()} onChange={e=>setWhatIf(w=>({...w,extraPerPayment:typed(e)}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Lump sum now ($)</label><input className="fi" type="text" inputMode="decimal" value={whatIf.lumpAtStart===0?"":whatIf.lumpAtStart} onFocus={e=>e.target.select()} onChange={e=>setWhatIf(w=>({...w,lumpAtStart:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <div style={{fontSize:10,color:C.t5,marginTop:8,fontStyle:'italic'}}>Extra payments apply to this portion only — pick whichever one you'd actually direct the money to.</div>
 </div>
@@ -2294,9 +2298,9 @@ return(
 </select>
 </div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,marginBottom:12}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>New Rate (%)</label><input className="fi" type="text" inputMode="decimal" value={refi.rate} onFocus={e=>e.target.select()} onChange={e=>setRefi(r=>({...r,rate:e.target.value}))} style={{padding:"8px 10px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>New Term (yrs)</label><input className="fi" type="text" inputMode="decimal" value={refi.termYears} onFocus={e=>e.target.select()} onChange={e=>setRefi(r=>({...r,termYears:e.target.value}))} style={{padding:"8px 10px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Refi Costs ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={refi.costs} onFocus={e=>e.target.select()} onChange={e=>setRefi(r=>({...r,costs:e.target.value}))} style={{padding:"8px 10px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>New Rate (%)</label><input className="fi" type="text" inputMode="decimal" value={refi.rate} onFocus={e=>e.target.select()} onChange={e=>setRefi(r=>({...r,rate:typed(e)}))} style={{padding:"8px 10px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>New Term (yrs)</label><input className="fi" type="text" inputMode="decimal" value={refi.termYears} onFocus={e=>e.target.select()} onChange={e=>setRefi(r=>({...r,termYears:typed(e)}))} style={{padding:"8px 10px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Refi Costs ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={refi.costs} onFocus={e=>e.target.select()} onChange={e=>setRefi(r=>({...r,costs:typed(e)}))} style={{padding:"8px 10px"}}/></div>
 </div>
 {refiComparison&&<>
 <div style={{fontSize:11,color:C.t3,marginBottom:8}}>Current balance being refinanced: <Mono color={C.t2} size={11}>{fmt(refiComparison.currentBalance)}</Mono></div>
@@ -2414,8 +2418,8 @@ return(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:14,marginBottom:10}}>
 <div style={{marginBottom:10}}><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Label</label><input className="fi" placeholder="e.g. 1yr fixed portion" value={newPortion.label} onChange={e=>setNewPortion(p=>({...p,label:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Principal ($)</label><input className="fi" type="text" inputMode="decimal" value={newPortion.principal} onFocus={e=>e.target.select()} onChange={e=>setNewPortion(p=>({...p,principal:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Rate (%)</label><input className="fi" type="text" inputMode="decimal" value={newPortion.annualRate} onFocus={e=>e.target.select()} onChange={e=>setNewPortion(p=>({...p,annualRate:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Principal ($)</label><input className="fi" type="text" inputMode="decimal" value={newPortion.principal} onFocus={e=>e.target.select()} onChange={e=>setNewPortion(p=>({...p,principal:typed(e)}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Rate (%)</label><input className="fi" type="text" inputMode="decimal" value={newPortion.annualRate} onFocus={e=>e.target.select()} onChange={e=>setNewPortion(p=>({...p,annualRate:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 </div>
 <div style={{marginBottom:10}}><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Fixed until (optional)</label><input className="fi" type="date" value={newPortion.fixedUntil} onChange={e=>setNewPortion(p=>({...p,fixedUntil:e.target.value}))} style={{padding:"8px 12px"}}/></div>
 <GradBtn onClick={()=>{if(!newPortion.label||!newPortion.principal)return;setPortions(prev=>[...prev,{id:Date.now(),label:newPortion.label,principal:Number(newPortion.principal)||0,annualRate:Number(newPortion.annualRate)||0,fixedUntil:newPortion.fixedUntil,rateChanges:[],lumpSums:[]}]);setNewPortion({label:'',principal:'',annualRate:'',fixedUntil:''});setShowAddPortion(false);}}>Add Portion</GradBtn>
@@ -2504,14 +2508,14 @@ const setCustomTarget=v=>setRetirementCfg(c=>({...c,customTarget:v}));
 const bankAccounts=useMemo(()=>unlinkedBankAccounts(akahuBalances,akahuAccountMap,assets,liabilities),[akahuBalances,akahuAccountMap,assets,liabilities]);
 const bankTotal=sumBalances(bankAccounts);
 const[showBankAccounts,setShowBankAccounts]=useState(false);
-const totalAssets=assets.reduce((s,a)=>s+Number(a.value),0)+bankTotal;
-const totalLiabs=liabilities.reduce((s,l)=>s+(Number(l.value)||0),0);
-const sortedAssets=useMemo(()=>[...assets].sort((a,b)=>(Number(b.value)||0)-(Number(a.value)||0)),[assets]);
-const sortedLiabilities=useMemo(()=>[...liabilities].sort((a,b)=>(Number(b.value)||0)-(Number(a.value)||0)),[liabilities]);
+const totalAssets=assets.reduce((s,a)=>s+num(a.value),0)+bankTotal;
+const totalLiabs=liabilities.reduce((s,l)=>s+num(l.value),0);
+const sortedAssets=useMemo(()=>[...assets].sort((a,b)=>(Number(b.value)||0)-num(a.value)),[assets]);
+const sortedLiabilities=useMemo(()=>[...liabilities].sort((a,b)=>(Number(b.value)||0)-num(a.value)),[liabilities]);
 const netWorth=totalAssets-totalLiabs;
 const equityPct=totalAssets>0?(totalAssets-totalLiabs)/totalAssets*100:0;
-const freedomFundTotal=useMemo(()=>assets.filter(a=>a.splitCategory==='freedom_fund').reduce((s,a)=>s+(Number(a.value)||0),0),[assets]);
-const emergencyFundTotal=useMemo(()=>assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+(Number(a.value)||0),0),[assets]);
+const freedomFundTotal=useMemo(()=>assets.filter(a=>a.splitCategory==='freedom_fund').reduce((s,a)=>s+num(a.value),0),[assets]);
+const emergencyFundTotal=useMemo(()=>assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+num(a.value),0),[assets]);
 const monthlyNoFrills=useMemo(()=>entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0),[entries]);
 const monthlyIncome=useMemo(()=>entries.filter(e=>e.type==='income'&&e.recur!=='One-off').reduce((s,e)=>s+periodAmt(e,30.44),0),[entries]);
 const recent=useMemo(()=>recentActuals(syncedTransactions),[syncedTransactions]);
@@ -2519,7 +2523,7 @@ const budgetGap=monthlyIncome-monthlyNoFrills;
 const monthlySpend=recent?recent.trueExp*PER_MONTH:monthlyNoFrills;
 const monthlyGap=recent?(recent.income-recent.trueExp)*PER_MONTH:budgetGap;
 const debtThreshold=Number(freedomMapCfg.debtThreshold)||6;
-const expensiveDebts=useMemo(()=>liabilities.filter(l=>(Number(l.interestRate)||0)>debtThreshold&&(Number(l.value)||0)>0),[liabilities,debtThreshold]);
+const expensiveDebts=useMemo(()=>liabilities.filter(l=>(Number(l.interestRate)||0)>debtThreshold&&num(l.value)>0),[liabilities,debtThreshold]);
 const starterBuffer=Number(freedomMapCfg.starterBuffer)||0;
 const bufferMonths=Number(freedomMapCfg.bufferMonths)||3;
 const fullBufferTarget=monthlySpend*bufferMonths;
@@ -2537,7 +2541,7 @@ const splitBuckets=useMemo(()=>{
 const buckets={freedom_fund:0,valuable_liability:0,cash:0,debt:0,uncategorised:0};
 const offsetByAsset={};
 liabilities.forEach(l=>{
-const val=Number(l.value)||0;
+const val=num(l.value);
 const target=l.offsetsAssetId?String(l.offsetsAssetId):null;
 if(target&&assets.some(a=>String(a.id)===target)){
 offsetByAsset[target]=(offsetByAsset[target]||0)+val;
@@ -2546,7 +2550,7 @@ buckets.debt+=val;
 }
 });
 assets.forEach(a=>{
-const gross=Number(a.value)||0;
+const gross=num(a.value);
 const offset=offsetByAsset[String(a.id)]||0;
 const equity=gross-offset;
 const key=a.splitCategory&&buckets.hasOwnProperty(a.splitCategory)?a.splitCategory:'uncategorised';
@@ -2591,11 +2595,11 @@ const freedomStages=[
 const currentStageIdx=freedomStages.findIndex(s=>!s.done);
 const feeStats=useMemo(()=>{
 const ff=assets.filter(a=>a.splitCategory==='freedom_fund');
-const withFee=ff.filter(a=>a.feeOcf!=null&&a.feeOcf!==''&&(Number(a.value)||0)>0);
+const withFee=ff.filter(a=>a.feeOcf!=null&&a.feeOcf!==''&&num(a.value)>0);
 const untagged=ff.length-withFee.length;
-const base=withFee.reduce((s,a)=>s+(Number(a.value)||0),0);
+const base=withFee.reduce((s,a)=>s+num(a.value),0);
 if(base<=0)return{hasData:false,untagged,ffCount:ff.length};
-const weighted=withFee.reduce((s,a)=>s+(Number(a.value)||0)*(Number(a.feeOcf)||0),0)/base;
+const weighted=withFee.reduce((s,a)=>s+num(a.value)*(Number(a.feeOcf)||0),0)/base;
 const annualCost=base*(weighted/100);
 const BENCH=0.20,YEARS=30;
 const nom=(parseFloat(nominalReturn)||0)/100;
@@ -2697,7 +2701,7 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 <div key={a.id} style={{marginTop:6}}>
 <div style={{display:"flex",alignItems:"center",gap:6}}>
 <input className="ci" value={a.label} placeholder="Asset name" onChange={e=>updateAsset(a.id,"label",e.target.value)} style={{flex:1,minWidth:0,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"6px 8px",color:C.t1,fontSize:16,boxSizing:"border-box"}}/>
-<input className="ci" type="text" inputMode="decimal" value={a.value===0?"":a.value} placeholder="0" onFocus={e=>e.target.select()} onChange={e=>updateAsset(a.id,"value",e.target.value)} style={{width:88,flexShrink:0,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"6px 8px",color:C.green,fontSize:16,fontFamily:F.mono,textAlign:"right",boxSizing:"border-box"}}/>
+<input className="ci" type="text" inputMode="decimal" value={a.value===0?"":a.value} placeholder="0" onFocus={e=>e.target.select()} onChange={e=>updateAsset(a.id,"value",typed(e))} style={{width:88,flexShrink:0,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"6px 8px",color:C.green,fontSize:16,fontFamily:F.mono,textAlign:"right",boxSizing:"border-box"}}/>
 <button onClick={()=>setAssets(as=>as.filter(x=>x.id!==a.id))} style={{background:"none",border:"none",color:C.t4,cursor:"pointer",fontSize:16,lineHeight:1,flexShrink:0}}>×</button>
 </div>
 {AKAHU_ENABLED&&<select value={a.akahuAccountId||''} onChange={e=>updateAsset(a.id,'akahuAccountId',e.target.value)} style={{width:'100%',marginTop:4,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:'4px 8px',color:C.t3,fontSize:12,boxSizing:'border-box'}}>
@@ -2711,7 +2715,7 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 {SPLIT_CATS.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}
 </select>
 {(a.splitCategory||inferSplitCategory(a.label,false))==='freedom_fund'&&(
-<input type="text" inputMode="decimal" placeholder="Fund fee / OCF % (e.g. 0.20)" value={a.feeOcf==null?'':a.feeOcf} onFocus={e=>e.target.select()} onChange={e=>updateAsset(a.id,'feeOcf',e.target.value)} style={{width:'100%',marginTop:4,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:'4px 8px',color:C.t3,fontSize:12,boxSizing:'border-box'}}/>
+<input type="text" inputMode="decimal" placeholder="Fund fee / OCF % (e.g. 0.20)" value={a.feeOcf==null?'':a.feeOcf} onFocus={e=>e.target.select()} onChange={e=>updateAsset(a.id,'feeOcf',typed(e))} style={{width:'100%',marginTop:4,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:'4px 8px',color:C.t3,fontSize:12,boxSizing:'border-box'}}/>
 )}
 <div onClick={()=>updateAsset(a.id,'isEmergencyFund',!a.isEmergencyFund)} style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer',marginTop:4,padding:'2px 0'}}>
 <div style={{width:14,height:14,borderRadius:3,border:`1px solid ${a.isEmergencyFund?C.green:C.t5}`,background:a.isEmergencyFund?'rgba(110,231,183,.15)':'none',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:10,color:C.green}}>{a.isEmergencyFund?'✓':''}</div>
@@ -2732,7 +2736,7 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 <div key={l.id} style={{marginTop:6}}>
 <div style={{display:"flex",alignItems:"center",gap:6}}>
 <input className="ci" value={l.label} placeholder="Liability name" onChange={e=>updateLiab(l.id,"label",e.target.value)} style={{flex:1,minWidth:0,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"6px 8px",color:C.t1,fontSize:16,boxSizing:"border-box"}}/>
-<input className="ci" type="text" inputMode="decimal" value={l.value===0?"":l.value} placeholder="0" onFocus={e=>e.target.select()} onChange={e=>updateLiab(l.id,"value",e.target.value)} style={{width:88,flexShrink:0,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"6px 8px",color:C.red,fontSize:16,fontFamily:F.mono,textAlign:"right",boxSizing:"border-box"}}/>
+<input className="ci" type="text" inputMode="decimal" value={l.value===0?"":l.value} placeholder="0" onFocus={e=>e.target.select()} onChange={e=>updateLiab(l.id,"value",typed(e))} style={{width:88,flexShrink:0,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"6px 8px",color:C.red,fontSize:16,fontFamily:F.mono,textAlign:"right",boxSizing:"border-box"}}/>
 <button onClick={()=>setLiabilities(ls=>ls.filter(x=>x.id!==l.id))} style={{background:"none",border:"none",color:C.t4,cursor:"pointer",fontSize:16,lineHeight:1,flexShrink:0}}>×</button>
 </div>
 {AKAHU_ENABLED&&<select value={l.akahuAccountId||''} onChange={e=>updateLiab(l.id,'akahuAccountId',e.target.value)} style={{width:'100%',marginTop:4,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:'4px 8px',color:C.t3,fontSize:12,boxSizing:'border-box'}}>
@@ -2741,7 +2745,7 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 <option key={b.id} value={b.id}>{b.name} · ${Math.abs(b.balance||0).toLocaleString('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2})}</option>
 ))}
 </select>}
-<input type="text" inputMode="decimal" placeholder="Interest rate % (optional)" value={l.interestRate==null?'':l.interestRate} onFocus={e=>e.target.select()} onChange={e=>updateLiab(l.id,'interestRate',e.target.value)} style={{width:'100%',marginTop:4,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:'4px 8px',color:C.t3,fontSize:12,boxSizing:'border-box'}}/>
+<input type="text" inputMode="decimal" placeholder="Interest rate % (optional)" value={l.interestRate==null?'':l.interestRate} onFocus={e=>e.target.select()} onChange={e=>updateLiab(l.id,'interestRate',typed(e))} style={{width:'100%',marginTop:4,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:'4px 8px',color:C.t3,fontSize:12,boxSizing:'border-box'}}/>
 <select value={l.offsetsAssetId||''} onChange={e=>updateLiab(l.id,'offsetsAssetId',e.target.value)} style={{width:'100%',marginTop:4,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:'4px 8px',color:C.t3,fontSize:12,boxSizing:'border-box'}}>
 <option value=''>— not secured against an asset —</option>
 {assets.map(a=><option key={a.id} value={a.id}>Secured against: {a.label}</option>)}
@@ -2761,7 +2765,7 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 <Fragment key={a.id}>
 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6}}>
 <span style={{fontSize:11,color:C.t3}}>{a.label}</span>
-<span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:C.green}}>{fmtS(a.value)}</span>
+<span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:C.green}}>{fmtS(num(a.value))}</span>
 </div>
 {a.akahuAccountId&&<StaleAccount account={akahuBalances.find(b=>b.id===a.akahuAccountId)} lastSynced={lastSynced}/>}
 </Fragment>
@@ -2785,7 +2789,7 @@ return(
 <Fragment key={l.id}>
 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6,borderRadius:6,padding:"3px 6px",margin:"3px -6px 0",...(glow?{boxShadow:glow.boxShadow,background:glow.background}:{})}}>
 <span style={{fontSize:11,color:glow?C.red:C.t3,fontWeight:glow?600:400}}>{l.label}</span>
-<span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:C.red}}>{fmtS(l.value)}</span>
+<span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:C.red}}>{fmtS(num(l.value))}</span>
 </div>
 {l.akahuAccountId&&<StaleAccount account={akahuBalances.find(b=>b.id===l.akahuAccountId)} lastSynced={lastSynced}/>}
 </Fragment>
@@ -2842,7 +2846,7 @@ return <g><rect x={tx} y={ty} width={100} height={40} rx={6} fill={C.card} strok
 {inflationYears.map(y=>(
 <div key={y} style={{display:'flex',alignItems:'center',gap:6}}>
 <span style={{fontSize:11,color:C.t3,width:36,flexShrink:0}}>{y}</span>
-<input className="fi" type="text" inputMode="decimal" placeholder={`${inflationRate}%`} value={inflationHistory[y]??''} onFocus={e=>e.target.select()} onChange={e=>setInflationHistory(prev=>{const next={...prev};if(e.target.value==='')delete next[y];else next[y]=e.target.value;return next;})} style={{padding:'6px 8px',fontSize:12}}/>
+<input className="fi" type="text" inputMode="decimal" placeholder={`${inflationRate}%`} value={inflationHistory[y]??''} onFocus={e=>e.target.select()} onChange={e=>setInflationHistory(prev=>{const next={...prev};if(typed(e)==='')delete next[y];else next[y]=typed(e);return next;})} style={{padding:'6px 8px',fontSize:12}}/>
 </div>
 ))}
 </div>
@@ -2957,26 +2961,26 @@ return(
 {(showAssumptions||!plan.ready)&&(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderTop:'none',borderRadius:'0 0 10px 10px',padding:'12px 14px'}}>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10,marginBottom:10}}>
-<div><label style={fiLbl}>Current age</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 32" value={freedomMapCfg.currentAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,currentAge:e.target.value}))} style={fiIn}/></div>
-<div><label style={fiLbl}>NZ Super age</label><input className="fi" type="text" inputMode="decimal" placeholder="65" value={freedomMapCfg.superAge??'65'} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,superAge:e.target.value}))} style={fiIn}/></div>
-<div><label style={fiLbl}>Coast FI age</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 60" value={freedomMapCfg.targetAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,targetAge:e.target.value}))} style={fiIn}/></div>
+<div><label style={fiLbl}>Current age</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 32" value={freedomMapCfg.currentAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,currentAge:typed(e)}))} style={fiIn}/></div>
+<div><label style={fiLbl}>NZ Super age</label><input className="fi" type="text" inputMode="decimal" placeholder="65" value={freedomMapCfg.superAge??'65'} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,superAge:typed(e)}))} style={fiIn}/></div>
+<div><label style={fiLbl}>Coast FI age</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 60" value={freedomMapCfg.targetAge??''} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,targetAge:typed(e)}))} style={fiIn}/></div>
 </div>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:4}}>
-<div><label style={fiLbl}>NZ Super ($/yr, after tax)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 26000" value={retirementCfg.nzSuperAnnual??''} onFocus={e=>e.target.select()} onChange={e=>setRet('nzSuperAnnual',e.target.value)} style={fiIn}/></div>
-<div><label style={fiLbl}>Other retirement income ($/yr)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={retirementCfg.otherRetirementIncome??''} onFocus={e=>e.target.select()} onChange={e=>setRet('otherRetirementIncome',e.target.value)} style={fiIn}/></div>
+<div><label style={fiLbl}>NZ Super ($/yr, after tax)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 26000" value={retirementCfg.nzSuperAnnual??''} onFocus={e=>e.target.select()} onChange={e=>setRet('nzSuperAnnual',typed(e))} style={fiIn}/></div>
+<div><label style={fiLbl}>Other retirement income ($/yr)</label><input className="fi" type="text" inputMode="decimal" placeholder="0" value={retirementCfg.otherRetirementIncome??''} onFocus={e=>e.target.select()} onChange={e=>setRet('otherRetirementIncome',typed(e))} style={fiIn}/></div>
 </div>
 <div style={{fontSize:10,color:C.t5,marginBottom:10}}>In today's dollars. Other income is anything that continues, e.g. board or rent.</div>
 <label style={fiLbl}>Withdrawal rate</label>
 <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>{[0.03,0.035,0.04,0.045].map(r=><button key={r} onClick={()=>setWithdrawalRate(r)} className={`rb ${Math.abs(withdrawalRate-r)<1e-9?'on':''}`}>{fmtN(r*100)}%</button>)}</div>
 <div style={{fontSize:10,color:C.t5,margin:'4px 0 10px'}}>3.5% suits retirements of 40+ years; 4% is based on 30.</div>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:4}}>
-<div><label style={fiLbl}>Nominal return (%)</label><input className="fi" type="text" inputMode="decimal" value={nominalReturn} onFocus={e=>e.target.select()} onChange={e=>setNominalReturn(e.target.value)} style={fiIn}/></div>
-<div><label style={fiLbl}>Inflation (%)</label><input className="fi" type="text" inputMode="decimal" value={inflationRate} onFocus={e=>e.target.select()} onChange={e=>setInflationRate(e.target.value)} style={fiIn}/></div>
-<div><label style={fiLbl}>Tax drag (%)</label><input className="fi" type="text" inputMode="decimal" placeholder="1.4" value={retirementCfg.taxDragPct??'1.4'} onFocus={e=>e.target.select()} onChange={e=>setRet('taxDragPct',e.target.value)} style={fiIn}/></div>
+<div><label style={fiLbl}>Nominal return (%)</label><input className="fi" type="text" inputMode="decimal" value={nominalReturn} onFocus={e=>e.target.select()} onChange={e=>setNominalReturn(typed(e))} style={fiIn}/></div>
+<div><label style={fiLbl}>Inflation (%)</label><input className="fi" type="text" inputMode="decimal" value={inflationRate} onFocus={e=>e.target.select()} onChange={e=>setInflationRate(typed(e))} style={fiIn}/></div>
+<div><label style={fiLbl}>Tax drag (%)</label><input className="fi" type="text" inputMode="decimal" placeholder="1.4" value={retirementCfg.taxDragPct??'1.4'} onFocus={e=>e.target.select()} onChange={e=>setRet('taxDragPct',typed(e))} style={fiIn}/></div>
 <div><label style={fiLbl}>Fees (weighted OCF)</label><div style={{background:C.card,border:`1px solid ${C.t5}`,borderRadius:10,padding:'6px 10px'}}><Mono color={C.t2} size={13}>{plan.feePct.toFixed(2)}%</Mono></div></div>
 </div>
 <div style={{fontSize:10,color:C.t5,marginBottom:10,lineHeight:1.5}}>Tax drag: PIE/FIF tax, roughly your PIR × 5% on foreign shares. Fees come from the fund fees on your Freedom Fund assets (0 if none entered).</div>
-<div style={{marginBottom:10}}><label style={fiLbl}>Accessible contributions ($/yr, optional)</label><input className="fi" type="text" inputMode="decimal" placeholder={`${Math.round(plan.contrib.source==='override'?accessibleContribution(syncedTransactions,entries,'').annual:plan.contrib.annual)} (detected)`} value={retirementCfg.accessibleContributionOverride??''} onFocus={e=>e.target.select()} onChange={e=>setRet('accessibleContributionOverride',e.target.value)} style={fiIn}/></div>
+<div style={{marginBottom:10}}><label style={fiLbl}>Accessible contributions ($/yr, optional)</label><input className="fi" type="text" inputMode="decimal" placeholder={`${Math.round(plan.contrib.source==='override'?accessibleContribution(syncedTransactions,entries,'').annual:plan.contrib.annual)} (detected)`} value={retirementCfg.accessibleContributionOverride??''} onFocus={e=>e.target.select()} onChange={e=>setRet('accessibleContributionOverride',typed(e))} style={fiIn}/></div>
 <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}}>
 <div><div style={{fontSize:11,color:C.t3}}>Clear the mortgage at FI</div><div style={{fontSize:10,color:C.t5}}>Adds the balance left at the Freedom date to what you need</div></div>
 <button onClick={()=>setRet('mortgageAtFI',plan.clearMortgage?'ignore':'clear')} className={`rb ${plan.clearMortgage?'on':''}`}>{plan.clearMortgage?'On':'Off'}</button>
@@ -2987,7 +2991,7 @@ return(
 <div style={{fontSize:11,color:C.t3}}>Custom accessible target</div>
 <button onClick={()=>{setUseCustomTarget(v=>!v);if(useCustomTarget)setCustomTarget('');}} className={`rb ${useCustomTarget?'on':''}`}>{useCustomTarget?'On':'Off'}</button>
 </div>
-{useCustomTarget&&<div style={{marginTop:8}}><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 1500000" value={customTarget} onFocus={e=>e.target.select()} onChange={e=>setCustomTarget(e.target.value)} style={fiIn}/></div>}
+{useCustomTarget&&<div style={{marginTop:8}}><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 1500000" value={customTarget} onFocus={e=>e.target.select()} onChange={e=>setCustomTarget(typed(e))} style={fiIn}/></div>}
 </div>
 )}
 </div>
@@ -3027,10 +3031,10 @@ return(
 {showKiwiSaver&&<div style={{borderTop:`1px solid ${C.border}`,marginTop:14,paddingTop:14}}>
 <label style={{display:'flex',alignItems:'center',gap:8,fontSize:12,color:C.t2,marginBottom:12,cursor:'pointer'}}><input type="checkbox" checked={!!kiwisaverCfg.enabled} onChange={e=>setKs('enabled',e.target.checked)}/>Include KiwiSaver contributions</label>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}}>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Gross pay per pay ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 3000" value={kiwisaverCfg.grossPerPay??''} onFocus={e=>e.target.select()} onChange={e=>setKs('grossPerPay',e.target.value)} style={{padding:'8px 10px'}}/></div>
+<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Gross pay per pay ($)</label><input className="fi" type="text" inputMode="decimal" placeholder="e.g. 3000" value={kiwisaverCfg.grossPerPay??''} onFocus={e=>e.target.select()} onChange={e=>setKs('grossPerPay',typed(e))} style={{padding:'8px 10px'}}/></div>
 <div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Pay frequency</label><select className="fi" value={kiwisaverCfg.payFrequency||'fortnightly'} onChange={e=>setKs('payFrequency',e.target.value)} style={{padding:'8px 10px'}}><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option></select></div>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Your contribution (%)</label><input className="fi" type="text" inputMode="decimal" value={kiwisaverCfg.employeePct??''} onFocus={e=>e.target.select()} onChange={e=>setKs('employeePct',e.target.value)} style={{padding:'8px 10px'}}/></div>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Employer contribution (%)</label><input className="fi" type="text" inputMode="decimal" value={kiwisaverCfg.employerPct??''} onFocus={e=>e.target.select()} onChange={e=>setKs('employerPct',e.target.value)} style={{padding:'8px 10px'}}/></div>
+<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Your contribution (%)</label><input className="fi" type="text" inputMode="decimal" value={kiwisaverCfg.employeePct??''} onFocus={e=>e.target.select()} onChange={e=>setKs('employeePct',typed(e))} style={{padding:'8px 10px'}}/></div>
+<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Employer contribution (%)</label><input className="fi" type="text" inputMode="decimal" value={kiwisaverCfg.employerPct??''} onFocus={e=>e.target.select()} onChange={e=>setKs('employerPct',typed(e))} style={{padding:'8px 10px'}}/></div>
 <div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>ESCT rate (%)</label><select className="fi" value={String(kiwisaverCfg.esctPct??'30')} onChange={e=>setKs('esctPct',e.target.value)} style={{padding:'8px 10px'}}>{['10.5','17.5','30','33','39'].map(r=><option key={r} value={r}>{r}%</option>)}</select></div>
 <label style={{display:'flex',alignItems:'flex-end',gap:8,fontSize:12,color:C.t2,paddingBottom:10,cursor:'pointer'}}><input type="checkbox" checked={!!kiwisaverCfg.govtContribution} onChange={e=>setKs('govtContribution',e.target.checked)}/>Government contribution</label>
 </div>
@@ -3070,9 +3074,9 @@ return(
 </div>
 ))}
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8,marginTop:12,paddingTop:12,borderTop:`1px solid ${C.border}`}}>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Starter buffer ($)</label><input className="fi" type="text" inputMode="decimal" value={freedomMapCfg.starterBuffer} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,starterBuffer:e.target.value}))} style={{padding:'6px 10px',fontSize:13}}/></div>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Full buffer (months)</label><input className="fi" type="text" inputMode="decimal" value={freedomMapCfg.bufferMonths} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,bufferMonths:e.target.value}))} style={{padding:'6px 10px',fontSize:13}}/></div>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Debt alert (%)</label><input className="fi" type="text" inputMode="decimal" value={freedomMapCfg.debtThreshold??6} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,debtThreshold:e.target.value}))} style={{padding:'6px 10px',fontSize:13}}/></div>
+<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Starter buffer ($)</label><input className="fi" type="text" inputMode="decimal" value={freedomMapCfg.starterBuffer} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,starterBuffer:typed(e)}))} style={{padding:'6px 10px',fontSize:13}}/></div>
+<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Full buffer (months)</label><input className="fi" type="text" inputMode="decimal" value={freedomMapCfg.bufferMonths} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,bufferMonths:typed(e)}))} style={{padding:'6px 10px',fontSize:13}}/></div>
+<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Debt alert (%)</label><input className="fi" type="text" inputMode="decimal" value={freedomMapCfg.debtThreshold??6} onFocus={e=>e.target.select()} onChange={e=>setFreedomMapCfg(c=>({...c,debtThreshold:typed(e)}))} style={{padding:'6px 10px',fontSize:13}}/></div>
 </div>
 {emergencyFundTotal===0&&<div style={{fontSize:10,color:C.amber,marginTop:8,fontStyle:'italic'}}>Tick "This is my emergency fund" on an asset in edit mode so the buffer stages can track it.</div>}
 <div style={{marginTop:12,paddingTop:12,borderTop:`1px solid ${C.border}`}}>
@@ -3088,7 +3092,7 @@ return(
 {showAddMilestone&&(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:10,padding:12,marginBottom:10}}>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:8}}>
-<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Target amount ($)</label><input className="fi" type="text" inputMode="decimal" value={newMilestone.amount} onFocus={e=>e.target.select()} onChange={e=>setNewMilestone(m=>({...m,amount:e.target.value}))} style={{padding:'7px 10px',fontSize:13}}/></div>
+<div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Target amount ($)</label><input className="fi" type="text" inputMode="decimal" value={newMilestone.amount} onFocus={e=>e.target.select()} onChange={e=>setNewMilestone(m=>({...m,amount:typed(e)}))} style={{padding:'7px 10px',fontSize:13}}/></div>
 <div><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>Label (optional)</label><input className="fi" placeholder={newMilestone.amount?fmtS(Number(newMilestone.amount)||0):'e.g. House deposit'} value={newMilestone.label} onChange={e=>setNewMilestone(m=>({...m,label:e.target.value}))} style={{padding:'7px 10px',fontSize:13}}/></div>
 </div>
 <GradBtn onClick={()=>{if(!Number(newMilestone.amount))return;setInvestmentMilestones(prev=>[...prev,{id:Date.now(),amount:Number(newMilestone.amount),label:newMilestone.label.trim()}]);setNewMilestone({amount:'',label:''});setShowAddMilestone(false);}}>Add Milestone</GradBtn>
@@ -3144,8 +3148,8 @@ return(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:14,marginBottom:16}}>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Goal name</label><input className="fi" placeholder="e.g. Holiday Fund" value={value.name} onChange={e=>onChange(d=>({...d,name:e.target.value}))} style={{padding:"8px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Target ($)</label><input className="fi" type="text" inputMode="decimal" value={value.target===0?"":value.target} onFocus={e=>e.target.select()} onChange={e=>onChange(d=>({...d,target:e.target.value}))} style={{padding:"8px 12px",opacity:value.autoTarget?.4:1}} disabled={value.autoTarget}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Already saved ($)</label><input className="fi" type="text" inputMode="decimal" value={value.saved===0?"":value.saved} onFocus={e=>e.target.select()} onChange={e=>onChange(d=>({...d,saved:e.target.value}))} style={{padding:"8px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Target ($)</label><input className="fi" type="text" inputMode="decimal" value={value.target===0?"":value.target} onFocus={e=>e.target.select()} onChange={e=>onChange(d=>({...d,target:typed(e)}))} style={{padding:"8px 12px",opacity:value.autoTarget?.4:1}} disabled={value.autoTarget}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Already saved ($)</label><input className="fi" type="text" inputMode="decimal" value={value.saved===0?"":value.saved} onFocus={e=>e.target.select()} onChange={e=>onChange(d=>({...d,saved:typed(e)}))} style={{padding:"8px 12px"}}/></div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Emoji</label><input className="fi" value={value.emoji} onChange={e=>onChange(d=>({...d,emoji:e.target.value}))} style={{padding:"6px 12px"}}/></div>
 </div>
 <div style={{gridColumn:'1/-1',marginTop:2}}>
@@ -3156,7 +3160,7 @@ return(
 {value.autoTarget&&(
 <div style={{marginTop:6}}>
 <div style={{display:'flex',gap:8,alignItems:'center'}}>
-<input className="fi" type="text" inputMode="decimal" value={value.autoTargetCount??3} onFocus={e=>e.target.select()} onChange={e=>onChange(d=>({...d,autoTargetCount:e.target.value}))} style={{padding:'8px 12px',width:70,flexShrink:0}}/>
+<input className="fi" type="text" inputMode="decimal" value={value.autoTargetCount??3} onFocus={e=>e.target.select()} onChange={e=>onChange(d=>({...d,autoTargetCount:typed(e)}))} style={{padding:'8px 12px',width:70,flexShrink:0}}/>
 <span style={{fontSize:12,color:C.t3}}>months of spending</span>
 </div>
 <div style={{fontSize:10,color:C.green,marginTop:5}}>Target: {fmt(autoTargetFor('monthly',value.autoTargetCount??3))}</div>
@@ -3268,7 +3272,7 @@ if(editing)return(
 <input className="fi" value={draft.label} onChange={e=>setDraft(d=>({...d,label:e.target.value}))} style={{marginBottom:8}}/>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Category</label><select className="fi" value={draft.category} onChange={e=>setDraft(d=>({...d,category:e.target.value}))}>{(draft.type==="income"?INCOME_CATS:EXPENSE_CATS).map(c=><option key={c}>{c}</option>)}</select></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>{draft.recur==="Variable"?"Estimate ($)":"Amount ($)"}</label><input className="fi" type="text" inputMode="decimal" value={draft.amount} onFocus={e=>e.target.select()} onChange={e=>setDraft(d=>({...d,amount:e.target.value}))}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>{draft.recur==="Variable"?"Estimate ($)":"Amount ($)"}</label><input className="fi" type="text" inputMode="decimal" value={draft.amount} onFocus={e=>e.target.select()} onChange={e=>setDraft(d=>({...d,amount:typed(e)}))}/></div>
 </div>
 <div style={{marginBottom:8}}><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Frequency</label><div className="hscroll">{RECUR_OPT.map(r=><button key={r} className={`rb ${draft.recur===r?(r==="One-off"||r==="Variable"?"oo":"on"):""}`} onClick={()=>setDraft(d=>({...d,recur:r}))}>{r}</button>)}</div>{draft.recur==="Variable"&&<div style={{fontSize:10,color:C.amber,marginTop:5}}>Monthly estimate — log actual bills via the Entries tab.</div>}</div>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>{draft.recur==="One-off"?"Date":"Start Date"}</label><input className="fi" type="date" value={draft.startDate} onChange={e=>setDraft(d=>({...d,startDate:e.target.value}))}/></div>
@@ -3284,7 +3288,7 @@ if(isVar&&showLog)return(
 <Row mb={12}><div style={{fontSize:12,fontWeight:700,color:C.amber}}>Log Bill — {entry.label}</div><button onClick={()=>setShowLog(false)} style={{background:"none",border:"none",color:C.t4,fontSize:18,cursor:"pointer"}}>×</button></Row>
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:12}}>
 <div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Month (YYYY-MM)</label><input className="fi" type="text" placeholder="e.g. 2025-07" value={logMonth} onChange={e=>setLogMonth(e.target.value)} style={{padding:"8px 12px"}}/></div>
-<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Amount ($)</label><input className="fi" type="text" inputMode="decimal" placeholder={String(entry.amount)} value={logAmt} onFocus={e=>e.target.select()} onChange={e=>setLogAmt(e.target.value)} style={{padding:"8px 12px"}}/></div>
+<div><label style={{fontSize:11,color:C.t3,display:"block",marginBottom:4}}>Amount ($)</label><input className="fi" type="text" inputMode="decimal" placeholder={String(entry.amount)} value={logAmt} onFocus={e=>e.target.select()} onChange={e=>setLogAmt(typed(e))} style={{padding:"8px 12px"}}/></div>
 </div>
 <button onClick={logBill} style={{width:"100%",background:`linear-gradient(135deg,${C.amber},#f59e0b)`,border:"none",borderRadius:8,padding:"9px",color:C.bg,fontWeight:700,fontSize:12,cursor:"pointer",marginBottom:12}}>Log Bill</button>
 {entry.actuals&&entry.actuals.length>0&&(
@@ -3969,9 +3973,9 @@ return(
 </div>
 {open&&<div style={{borderTop:`1px solid ${C.border}`,marginTop:14,paddingTop:14}}>
 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8,marginBottom:12}}>
-<div><label style={lbl}>Months without salary</label><input className="fi" type="text" inputMode="decimal" value={inp.months} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,months:e.target.value}))} style={{padding:'6px 10px'}}/></div>
-<div><label style={lbl}>Rate rise at refix (%)</label><input className="fi" type="text" inputMode="decimal" value={inp.rise} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,rise:e.target.value}))} style={{padding:'6px 10px'}}/></div>
-<div><label style={lbl}>Rent lost per fortnight</label><input className="fi" type="text" inputMode="decimal" placeholder={String(rentalDefault)} value={inp.rental??''} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,rental:e.target.value}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Months without salary</label><input className="fi" type="text" inputMode="decimal" value={inp.months} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,months:typed(e)}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Rate rise at refix (%)</label><input className="fi" type="text" inputMode="decimal" value={inp.rise} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,rise:typed(e)}))} style={{padding:'6px 10px'}}/></div>
+<div><label style={lbl}>Rent lost per fortnight</label><input className="fi" type="text" inputMode="decimal" placeholder={String(rentalDefault)} value={inp.rental??''} onFocus={e=>e.target.select()} onChange={e=>setInp(i=>({...i,rental:typed(e)}))} style={{padding:'6px 10px'}}/></div>
 </div>
 <div style={box}><div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>Job loss</div>
 <div style={{fontSize:13,color:ok?C.green:C.red,fontWeight:600}}>Buffer lasts {fmtMonths(r.jobLasts)} vs. {fmtN(months)} months tested</div>
@@ -4330,8 +4334,8 @@ useEffect(()=>{
 const thisMonth=todayStr.slice(0,7);
 if(networthSnapshots.some(s=>s.date.slice(0,7)===thisMonth))return;
 const bankTotal=sumBalances(unlinkedBankAccounts(akahuBalances,akahuAccountMap,assets,liabilities));
-const totalA=assets.reduce((s,a)=>s+Number(a.value),0)+bankTotal;
-const totalL=liabilities.reduce((s,l)=>s+(Number(l.value)||0),0);
+const totalA=assets.reduce((s,a)=>s+num(a.value),0)+bankTotal;
+const totalL=liabilities.reduce((s,l)=>s+num(l.value),0);
 setNetworthSnapshots(prev=>[...prev,{id:Date.now(),date:todayStr,netWorth:totalA-totalL,totalAssets:totalA,bankAccounts:bankTotal,totalLiabs:totalL,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalL,freedomDateYear:freedomPlan.ready?freedomPlan.freedomYear:undefined,auto:true}].sort((a,b)=>a.date.localeCompare(b.date)));
 },[assets,liabilities,networthSnapshots]);
 
@@ -4411,7 +4415,7 @@ const reviewKey=monthKeyOf(reviewDate);
 const reviewEntry=monthlyReviews.find(r=>r.month===reviewKey);
 const openReview=()=>{setMonthlyReviews(prev=>prev.some(r=>r.month===reviewKey)?prev.map(r=>r.month===reviewKey&&!r.openedAt?{...r,openedAt:new Date().toISOString()}:r):[...prev,{month:reviewKey,openedAt:new Date().toISOString(),note:''}]);setShowReview(true);};
 const setReviewNote=note=>setMonthlyReviews(prev=>prev.map(r=>r.month===reviewKey?{...r,note}:r));
-const emergencyFundTotalApp=assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+(Number(a.value)||0),0);
+const emergencyFundTotalApp=assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+num(a.value),0);
 const recentApp=useMemo(()=>recentActuals(syncedTransactions),[syncedTransactions]);
 const bufferTargetApp=(recentApp?recentApp.trueExp*PER_MONTH:entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0))*(Number(freedomMapCfg.bufferMonths)||3);
 const backupAgeDays=lastBackupAt?Math.floor((Date.now()-new Date(lastBackupAt).getTime())/DAY_MS):null;
@@ -4516,7 +4520,7 @@ return(
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:10}}>
 {[{key:"income",label:`Income per ${scenarioPWord}`,signKey:"incomeSign"},{key:"expenses",label:`Expenses per ${scenarioPWord}`,signKey:"expensesSign"}].map(({key,label,signKey})=>{
 const isNeg=scenarioDelta[signKey]===-1;const absVal=Math.abs(scenarioDelta[key])||"";
-return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",marginBottom:5,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{label}</label><div style={{display:"flex",gap:6,alignItems:"center"}}><button onClick={()=>setScenarioDelta(d=>({...d,[signKey]:d[signKey]*-1}))} style={{background:isNeg?"rgba(251,113,133,.2)":"rgba(110,231,183,.2)",border:`1px solid ${isNeg?C.red:C.green}`,borderRadius:6,padding:"6px 10px",color:isNeg?C.red:C.green,fontSize:13,fontWeight:700,cursor:"pointer",flexShrink:0}}>{isNeg?"−":"+"}</button><input type="text" inputMode="numeric" className="fi" placeholder="0" value={absVal} onFocus={e=>e.target.select()} onChange={e=>{const v=Number(e.target.value.replace(/[^0-9.]/g,""))||0;setScenarioDelta(d=>({...d,[key]:v}));}} style={{flex:1,minWidth:0}}/></div></div>;
+return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",marginBottom:5,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{label}</label><div style={{display:"flex",gap:6,alignItems:"center"}}><button onClick={()=>setScenarioDelta(d=>({...d,[signKey]:d[signKey]*-1}))} style={{background:isNeg?"rgba(251,113,133,.2)":"rgba(110,231,183,.2)",border:`1px solid ${isNeg?C.red:C.green}`,borderRadius:6,padding:"6px 10px",color:isNeg?C.red:C.green,fontSize:13,fontWeight:700,cursor:"pointer",flexShrink:0}}>{isNeg?"−":"+"}</button><input type="text" inputMode="numeric" className="fi" placeholder="0" value={absVal} onFocus={e=>e.target.select()} onChange={e=>{const v=Number(typed(e).replace(/[^0-9.]/g,""))||0;setScenarioDelta(d=>({...d,[key]:v}));}} style={{flex:1,minWidth:0}}/></div></div>;
 })}
 </div>
 <div style={{fontSize:11,color:C.t3}}>Scenario balance: <Mono color={scenarioBalance>=0?C.green:C.red} size={11}>{scenarioBalance>=0?"+":"−"}{fmt(Math.abs(scenarioBalance))}</Mono> <span style={{color:C.t5}}>vs actual {balance>=0?"+":"−"}{fmt(Math.abs(balance))}</span></div>
@@ -4612,7 +4616,7 @@ return(
 {budgetEditing?(
 <div style={{display:"flex",alignItems:"center",gap:4}}>
 <span style={{fontSize:10,color:C.t4}}>$/{pw}</span>
-<input type="text" inputMode="decimal" value={monthlyBase?String(Math.round(monthlyBase*(pDays/30.44))):""} onFocus={e=>e.target.select()} onChange={e=>{const v=e.target.value;setBudgetLimits(prev=>v?{...prev,[cat]:Number(v)*(30.44/pDays)}:Object.fromEntries(Object.entries(prev).filter(([x])=>x!==cat)));}} placeholder="no limit" style={{width:72,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 6px",color:C.t1,fontSize:12,fontFamily:F.mono,textAlign:"right"}}/>
+<input type="text" inputMode="decimal" value={monthlyBase?String(Math.round(monthlyBase*(pDays/30.44))):""} onFocus={e=>e.target.select()} onChange={e=>{const v=typed(e);setBudgetLimits(prev=>v?{...prev,[cat]:Number(v)*(30.44/pDays)}:Object.fromEntries(Object.entries(prev).filter(([x])=>x!==cat)));}} placeholder="no limit" style={{width:72,background:C.bg,border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 6px",color:C.t1,fontSize:12,fontFamily:F.mono,textAlign:"right"}}/>
 </div>
 ):(
 <span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",color:overBudget?C.red:C.t1}}>{fmt(amt)}{budgetAmt&&<span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",color:C.t4,fontSize:11}}> / {fmt(budgetAmt)}</span>}</span>
@@ -4687,7 +4691,7 @@ return(
 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
 <div><label style={{fontSize:12,color:C.t3,display:"block",marginBottom:6}}>Description</label><input className="fi" placeholder="e.g. Netflix" value={form.label} onChange={e=>setForm(f=>({...f,label:e.target.value}))}/></div>
 <div><label style={{fontSize:12,color:C.t3,display:"block",marginBottom:6}}>Category</label><select className="fi" value={form.category} onChange={e=>setForm(f=>({...f,category:e.target.value}))}>{(form.type==="income"?INCOME_CATS:EXPENSE_CATS).map(c=><option key={c}>{c}</option>)}</select></div>
-<div><label style={{fontSize:12,color:C.t3,display:"block",marginBottom:6}}>{form.recur==="Variable"?"Estimate ($)":"Amount ($)"}</label><input className="fi" type="text" inputMode="decimal" placeholder="0.00" value={form.amount} onFocus={e=>e.target.select()} onChange={e=>setForm(f=>({...f,amount:e.target.value}))}/></div>
+<div><label style={{fontSize:12,color:C.t3,display:"block",marginBottom:6}}>{form.recur==="Variable"?"Estimate ($)":"Amount ($)"}</label><input className="fi" type="text" inputMode="decimal" placeholder="0.00" value={form.amount} onFocus={e=>e.target.select()} onChange={e=>setForm(f=>({...f,amount:typed(e)}))}/></div>
 </div>
 <div style={{marginBottom:12}}><label style={{fontSize:12,color:C.t3,display:"block",marginBottom:8}}>Frequency</label><div className="hscroll">{RECUR_OPT.map(r=>{const isActive=form.recur===r;return <button key={r} className={`rb ${isActive?(r==="One-off"||r==="Variable"?"oo":"on"):""}`} onClick={()=>setForm(f=>({...f,recur:r}))}>{r}</button>;})}</div>{form.recur==="Variable"&&<div style={{fontSize:11,color:C.amber,marginTop:5}}>Amount is a monthly estimate. Log actual bills from Entries tab.</div>}</div>
 <div style={{marginBottom:20}}><label style={{fontSize:12,color:C.t3,display:"block",marginBottom:6}}>{form.recur==="One-off"?"Date":"Start Date"}</label><input className="fi" type="date" value={form.startDate} onChange={e=>setForm(f=>({...f,startDate:e.target.value}))}/>{form.recur!=="One-off"&&<div style={{fontSize:11,color:C.t4,marginTop:5}}>Repeats {form.recur.toLowerCase()} from this date.</div>}{form.recur==="One-off"&&<div style={{fontSize:11,color:C.amber,marginTop:5}}>Appears in calendar on this date only.</div>}</div>
