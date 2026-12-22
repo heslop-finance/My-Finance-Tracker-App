@@ -11,6 +11,9 @@ incDk:"#0d2420",expDk:"#1f0d12",
 const F={mono:"'JetBrains Mono',monospace",sans:"'DM Sans',sans-serif"};
 
 const INCOME_CATS=["Salary","Freelance","Rental Income","Utilities Reimbursement","Investment Returns","Benefits","Government Benefits","Other Income"];
+// Money in that isn't earnings: bank rows only, not budget entries.
+const NOT_INCOME_CATS=["Not income","Investment withdrawal"];
+const BANK_INCOME_CATS=[...INCOME_CATS,...NOT_INCOME_CATS];
 const EXPENSE_CATS=["Mortgage","Rent","Utilities","Groceries","Transport","Insurance","Rates","Subscriptions","Health","Entertainment","Clothing","House Maintenance","Personal Care","Shopping","Sports & Leisure","Eating & Drinking Out","Pet Care","Garden & Home","Gifts & Donations","Kids","Savings Goal","Sinking Fund","Investments","Travel","Car & Maintenance","Fines","Debt Repayment","Other"];
 const SAVINGS_CATS=new Set(["Savings Goal","Investments","Sinking Fund"]);
 const INVEST_CATS=new Set(["Investments"]);
@@ -163,6 +166,7 @@ const employer=gross*(Number(cfg.employerPct)||0)/100*(1-(Number(cfg.esctPct)||0
 const govt=cfg.govtContribution?KS_GOVT_ANNUAL_MAX/pays:0;
 return{employee,employer,govt,total:employee+employer+govt};
 }
+const isIncomeTx=t=>t.ledgerlyType==='income'&&!NOT_INCOME_CATS.includes(t.ledgerlyCategory);
 const isSalaryTx=t=>t.ledgerlyType==='income'&&t.ledgerlyCategory==='Salary';
 // Budget: per-period equivalent via periodAmt. Actuals: one pay's contributions per Salary transaction.
 function ksForPeriod(cfg,{actuals=false,txs=[],pDays=30.44}={}){
@@ -553,7 +557,7 @@ function ratesForRange({start,end},{transactions=[],kiwisaverCfg=null,repaymentS
 const sk=dateKey(start),ek=dateKey(end);
 const txs=transactions.filter(t=>t.date>=sk&&t.date<=ek);
 const sum=f=>txs.filter(f).reduce((s,t)=>s+Math.abs(t.amount),0);
-const income=sum(t=>t.ledgerlyType==='income');
+const income=sum(t=>isIncomeTx(t));
 const kiwisaver=ksForPeriod(kiwisaverCfg,{actuals:true,txs}).total;
 const trueExpenses=sum(isTrueExpTx);
 const savings=sum(t=>(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))&&!INVEST_CATS.has(t.ledgerlyCategory));
@@ -956,7 +960,7 @@ let inc=0,exp=0,sav=0;
 if(!isFuture){
 if(actualsMode){
 syncedTransactions.filter(t=>t.date.startsWith(String(y))).forEach(t=>{
-if(t.ledgerlyType==='income')inc+=Math.abs(t.amount);
+if(isIncomeTx(t))inc+=Math.abs(t.amount);
 else if(t.isSavingsDeposit)sav+=Math.abs(t.amount);
 else if(isOutflowTx(t))exp+=Math.abs(t.amount);
 });
@@ -1016,13 +1020,13 @@ return(
 {actualsMode?(()=>{
 const yStr=String(selYearData.year);
 const yTxns=syncedTransactions.filter(t=>t.date.startsWith(yStr));
-const yInc=yTxns.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0);
+const yInc=yTxns.filter(t=>isIncomeTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 const yExp=yTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 const ySav=yTxns.filter(t=>t.isSavingsDeposit).reduce((s,t)=>s+Math.abs(t.amount),0);
 const monthRows=Array.from({length:12},(_,m)=>{
 const mStr=`${yStr}-${pad(m+1)}`;
 const mTxns=yTxns.filter(t=>t.date.startsWith(mStr));
-const mInc=mTxns.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0);
+const mInc=mTxns.filter(t=>isIncomeTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 const mExp=mTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 return{m,mInc,mExp,hasTxns:mTxns.length>0};
 });
@@ -1106,7 +1110,7 @@ let inc=0,exp=0;
 if(actualsMode){
 const mStr=`${calYear}-${pad(m+1)}`;
 syncedTransactions.filter(t=>t.date.startsWith(mStr)).forEach(t=>{
-if(t.ledgerlyType==='income')inc+=Math.abs(t.amount);
+if(isIncomeTx(t))inc+=Math.abs(t.amount);
 else if(isOutflowTx(t))exp+=Math.abs(t.amount);
 });
 }else{
@@ -1132,7 +1136,7 @@ return(
 {actualsMode?(()=>{
 const mStr=`${calYear}-${pad(selMonth+1)}`;
 const mTxns=syncedTransactions.filter(t=>t.date.startsWith(mStr));
-const incTxns=mTxns.filter(t=>t.ledgerlyType==='income');
+const incTxns=mTxns.filter(t=>isIncomeTx(t));
 const expTxns=mTxns.filter(t=>isOutflowTx(t));
 const savTxns=mTxns.filter(t=>t.isSavingsDeposit);
 const totalIn=incTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
@@ -1232,7 +1236,7 @@ const date=new Date(calYear,calMonth,day);
 const dStr=dateKey(date);
 const isFutureDate=date>today;
 const dayTxns=actualsMode&&!isFutureDate?syncedTransactions.filter(t=>t.date===dStr):null;
-const inc=actualsMode&&!isFutureDate?dayTxns.filter(t=>t.ledgerlyType==='income').reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'income');
+const inc=actualsMode&&!isFutureDate?dayTxns.filter(t=>isIncomeTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'income');
 const exp=actualsMode&&!isFutureDate?dayTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'expense');
 const isToday=dateKey(date)===todayStr;
 const isSel=sel&&dateKey(date)===dateKey(sel);
@@ -1262,7 +1266,7 @@ style={{background:isSel?"rgba(110,231,183,.18)":isToday?"rgba(110,231,183,.08)"
 {actualsMode&&sel<=today?(()=>{
 const dStr=dateKey(sel);
 const dayTxns=syncedTransactions.filter(t=>t.date===dStr);
-const incTxns=dayTxns.filter(t=>t.ledgerlyType==='income');
+const incTxns=dayTxns.filter(t=>isIncomeTx(t));
 const expTxns=dayTxns.filter(t=>isOutflowTx(t));
 const savTxns=dayTxns.filter(t=>t.isSavingsDeposit);
 const totalIn=incTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
@@ -3218,11 +3222,11 @@ style={{background:t.needsReview?"rgba(251,191,36,.06)":C.bg,border:`1px solid $
 <div style={{marginTop:10,borderTop:`1px solid ${C.border}`,paddingTop:10}} onClick={e=>e.stopPropagation()}>
 <div style={{fontSize:11,color:C.t3,marginBottom:6}}>Recategorise</div>
 <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-<select className="fi" defaultValue={t.ledgerlyCategory} onChange={e=>{const newCat=e.target.value;const newType=INCOME_CATS.includes(newCat)?'income':'expense';setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false,userEdited:true}:x));}} style={{flex:1,padding:"7px 10px",fontSize:13}}>
+<select className="fi" defaultValue={t.ledgerlyCategory} onChange={e=>{const newCat=e.target.value;const newType=BANK_INCOME_CATS.includes(newCat)?'income':'expense';setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false,userEdited:true}:x));}} style={{flex:1,padding:"7px 10px",fontSize:13}}>
 <optgroup label="Expenses">{EXPENSE_CATS.map(c=><option key={c} value={c}>{c}</option>)}</optgroup>
-<optgroup label="Income">{INCOME_CATS.map(c=><option key={c} value={c}>{c}</option>)}</optgroup>
+<optgroup label="Income">{BANK_INCOME_CATS.map(c=><option key={c} value={c}>{c}</option>)}</optgroup>
 </select>
-<button onClick={()=>{const newCat=t.ledgerlyCategory;const newType=INCOME_CATS.includes(newCat)?'income':'expense';const merchant=t.merchant||null;const matchField=merchant?'merchant':'description';const matchValue=(merchant||t.description||'').trim();setCategoryRules(prev=>{const exists=prev.find(r=>r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase());if(exists)return prev.map(r=>{const key=r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase();return key?{...r,matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}:r;});return[...prev,{id:Date.now(),matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}];});const matchValueLower=matchValue.toLowerCase();setSyncedTransactions(prev=>prev.map(x=>{const xVal=((matchField==='merchant'?x.merchant:x.description)||'').toLowerCase();if(x.id===t.id)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false,userEdited:true};if(xVal===matchValueLower)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false};return x;}));setTxEditingId(null);}} style={{background:"rgba(110,231,183,.1)",border:`1px solid ${C.green}`,borderRadius:8,padding:"7px 12px",color:C.green,fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>Save as rule</button>
+<button onClick={()=>{const newCat=t.ledgerlyCategory;const newType=BANK_INCOME_CATS.includes(newCat)?'income':'expense';const merchant=t.merchant||null;const matchField=merchant?'merchant':'description';const matchValue=(merchant||t.description||'').trim();setCategoryRules(prev=>{const exists=prev.find(r=>r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase());if(exists)return prev.map(r=>{const key=r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase();return key?{...r,matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}:r;});return[...prev,{id:Date.now(),matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}];});const matchValueLower=matchValue.toLowerCase();setSyncedTransactions(prev=>prev.map(x=>{const xVal=((matchField==='merchant'?x.merchant:x.description)||'').toLowerCase();if(x.id===t.id)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false,userEdited:true};if(xVal===matchValueLower)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false};return x;}));setTxEditingId(null);}} style={{background:"rgba(110,231,183,.1)",border:`1px solid ${C.green}`,borderRadius:8,padding:"7px 12px",color:C.green,fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>Save as rule</button>
 <button onClick={()=>{if(window.confirm("Delete this transaction? This only removes it from Ledgerly — it won't affect your bank account.")){onDelete(t.id);setTxEditingId(null);}}} style={{background:"rgba(251,113,133,.12)",border:`1px solid ${C.red}`,borderRadius:8,padding:"7px 12px",color:C.red,fontSize:11,fontWeight:700,cursor:"pointer"}}>Delete</button>
 <button onClick={()=>setTxEditingId(null)} style={{background:"none",border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 12px",color:C.t4,fontSize:11,cursor:"pointer"}}>Cancel</button>
 </div>
@@ -3781,7 +3785,7 @@ const months=cfgNum(inp.months,3),rise=cfgNum(inp.rise,2),rentalLost=cfgNum(inp.
 const r=useMemo(()=>{
 const states=portions.map(p=>({p,st:portionTodayState(p,loanCfg,transactions)})).filter(x=>x.st.balance>0);
 const mortgageMonthly=states.reduce((s,{st})=>s+st.repayment*PAY_FREQS[st.freq].ppy/12,0);
-const nonSalaryAnnual=hasTx?(txWindowAnnual(transactions,t=>t.ledgerlyType==='income'&&t.ledgerlyCategory!=='Salary',365)?.annual||0):entries.filter(e=>e.type==='income'&&e.category!=='Salary'&&e.recur!=='One-off').reduce((s,e)=>s+periodAmt(e,365),0);
+const nonSalaryAnnual=hasTx?(txWindowAnnual(transactions,t=>isIncomeTx(t)&&t.ledgerlyCategory!=='Salary',365)?.annual||0):entries.filter(e=>e.type==='income'&&e.category!=='Salary'&&e.recur!=='One-off').reduce((s,e)=>s+periodAmt(e,365),0);
 const spendMonthly=plan.spending.annual/12;
 const shortfall=spendMonthly+mortgageMonthly-nonSalaryAnnual/12;
 // per-fortnight base: last 3 full calendar months of transactions, else budget entries
@@ -4211,7 +4215,7 @@ const ksActual=useMemo(()=>ksForPeriod(kiwisaverCfg,{actuals:true,txs:periodTran
 const actualSavingsRate=actualRates?.savingsRate??0;
 const actualFreedomRate=actualRates?.freedomRate??0;
 const actualByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')).forEach(t=>{const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
-const actualIncByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='income').forEach(t=>{const c=t.ledgerlyCategory||'Other Income';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
+const actualIncByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>isIncomeTx(t)).forEach(t=>{const c=t.ledgerlyCategory||'Other Income';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const hasActualData=periodTransactions.length>0;
 // Pace: spend so far vs the last 3 full periods at the same day (shared with the daily chart's projection).
 const pace=useMemo(()=>{
@@ -4584,7 +4588,7 @@ return <>
 <input className="fi" placeholder="Search transactions..." value={txSearch} onChange={e=>{setTxSearch(e.target.value);setTxLimit(90);}} style={{flex:1,padding:"8px 12px",fontSize:14}}/>
 <select className="fi" value={txCatFilter} onChange={e=>{setTxCatFilter(e.target.value);setTxLimit(90);}} style={{width:130,padding:"8px 10px",fontSize:13}}>
 <option value="">All categories</option>
-{[...EXPENSE_CATS,...INCOME_CATS].map(c=><option key={c} value={c}>{c}</option>)}
+{[...EXPENSE_CATS,...BANK_INCOME_CATS].map(c=><option key={c} value={c}>{c}</option>)}
 </select>
 </div>
 <div style={{maxHeight:480,overflowY:"auto"}}>
