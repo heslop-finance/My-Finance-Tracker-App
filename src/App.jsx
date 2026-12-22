@@ -2009,7 +2009,7 @@ const freq=payFreq(loanCfg.paymentFrequency);const freqInfo=PAY_FREQS[freq];
 const portionStates=useMemo(()=>portions.map(p=>({id:p.id,state:portionTodayState(p,loanCfg,syncedTransactions,akahuBalances)})),[portions,loanCfg,syncedTransactions,akahuBalances]);
 // Carded rates for the refix planner (shared across portions).
 const[carded,setCarded]=useState(()=>loadLS('ft_cardedRates',{rates:{},enteredAt:null}));
-useEffect(()=>{localStorage.setItem('ft_cardedRates',JSON.stringify(carded));},[carded]);
+useEffect(()=>{saveLS('ft_cardedRates',JSON.stringify(carded));},[carded]);
 const setCardedRate=(k,v)=>setCarded(c=>({rates:{...c.rates,[k]:v},enteredAt:new Date().toISOString()}));
 // Split a portion into several at a refix: each copy keeps the history scaled to its share.
 function splitPortion(id,parts){
@@ -3415,6 +3415,14 @@ const SEED=[
 
 // ── LOCAL STORAGE ─────────────────────────────────────────────
 const loadLS=(key,fallback)=>{try{const s=localStorage.getItem(key);return s?JSON.parse(s):fallback;}catch{return fallback;}};
+// Save to this browser. If it refuses (storage full) the old saved value stays, the app keeps running, and
+// "Storage full" shows until that key saves again.
+const unsavedKeys=new Set();
+function saveLS(key,value){
+const before=unsavedKeys.size;
+try{localStorage.setItem(key,value);unsavedKeys.delete(key);}catch(err){unsavedKeys.add(key);console.warn(`Could not save ${key}: storage is full`);}
+if(unsavedKeys.size!==before)window.dispatchEvent(new Event('ledgerly-storage'));
+}
 // Access key for the bank functions. Deliberately not ft_-prefixed: backups export every ft_ key and
 // importing one clears them, so this name keeps the key out of backups and safe during an import.
 const API_KEY_LS='ledgerly_api_key';
@@ -3834,7 +3842,7 @@ const[open,setOpen]=useState(false);
 const[on,setOn]=useState({savingsRate:true,freedomRate:true,homeEquityRate:true,expenseRatio:true});
 const[hover,setHover]=useState(null);
 const[show100,setShow100]=useState(()=>{try{return localStorage.getItem('ft_trends100')==='1';}catch{return false;}});
-const toggle100=()=>setShow100(v=>{const n=!v;try{localStorage.setItem('ft_trends100',n?'1':'0');}catch{}return n;});
+const toggle100=()=>setShow100(v=>{const n=!v;try{saveLS('ft_trends100',n?'1':'0');}catch{}return n;});
 const pts=useMemo(()=>{
 if(!transactions.length)return[];
 const earliest=transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date);
@@ -4098,38 +4106,40 @@ const[goals,setGoals]=useState(()=>loadLS('ft_goals',[
 const[upcomingPayments,setUpcomingPayments]=useState(()=>loadLS('ft_upcomingPayments',[]));
 
 // Auto-save to localStorage
-useEffect(()=>{localStorage.setItem('ft_entries',JSON.stringify(entries));},[entries]);
-useEffect(()=>{localStorage.setItem('ft_tab',JSON.stringify(tab));},[tab]);
-useEffect(()=>{localStorage.setItem('ft_mortgageCfg',JSON.stringify(mortgageCfg));},[mortgageCfg]);
-useEffect(()=>{localStorage.setItem('ft_mortgageRateChanges',JSON.stringify(mortgageRateChanges));},[mortgageRateChanges]);
-useEffect(()=>{localStorage.setItem('ft_mortgageLumpSums',JSON.stringify(mortgageLumpSums));},[mortgageLumpSums]);
-useEffect(()=>{localStorage.setItem('ft_mortgageLoanCfg',JSON.stringify(mortgageLoanCfg));},[mortgageLoanCfg]);
-useEffect(()=>{localStorage.setItem('ft_mortgagePortions',JSON.stringify(mortgagePortions));},[mortgagePortions]);
-useEffect(()=>{localStorage.setItem('ft_assets',JSON.stringify(assets));},[assets]);
-useEffect(()=>{localStorage.setItem('ft_liabilities',JSON.stringify(liabilities));},[liabilities]);
-useEffect(()=>{localStorage.setItem('ft_freedomMapCfg',JSON.stringify(freedomMapCfg));},[freedomMapCfg]);
-useEffect(()=>{localStorage.setItem('ft_kiwisaverCfg',JSON.stringify(kiwisaverCfg));},[kiwisaverCfg]);
-useEffect(()=>{localStorage.setItem('ft_monthlyReviews',JSON.stringify(monthlyReviews));},[monthlyReviews]);
-useEffect(()=>{localStorage.setItem('ft_recurringDismissed',JSON.stringify(recurringDismissed));},[recurringDismissed]);
-useEffect(()=>{if(backupSnoozeUntil)localStorage.setItem('ft_backupReminderSnoozeUntil',JSON.stringify(backupSnoozeUntil));},[backupSnoozeUntil]);
-useEffect(()=>{localStorage.setItem('ft_retirementCfg',JSON.stringify(retirementCfg));},[retirementCfg]);
-useEffect(()=>{localStorage.setItem('ft_inflationHistory',JSON.stringify(inflationHistory));},[inflationHistory]);
-useEffect(()=>{localStorage.setItem('ft_investmentMilestones',JSON.stringify(investmentMilestones));},[investmentMilestones]);
-useEffect(()=>{localStorage.setItem('ft_networthSnapshots',JSON.stringify(networthSnapshots));},[networthSnapshots]);
-useEffect(()=>{if(snapshotSkipMonth)localStorage.setItem('ft_snapshotSkipMonth',JSON.stringify(snapshotSkipMonth));},[snapshotSkipMonth]);
-useEffect(()=>{localStorage.setItem('ft_budgetLimits',JSON.stringify(budgetLimits));},[budgetLimits]);
-useEffect(()=>{localStorage.setItem('ft_goals',JSON.stringify(goals));},[goals]);
-useEffect(()=>{localStorage.setItem('ft_upcomingPayments',JSON.stringify(upcomingPayments));},[upcomingPayments]);
-useEffect(()=>{localStorage.setItem('ft_displayPeriod',JSON.stringify(displayPeriod));},[displayPeriod]);
+useEffect(()=>{saveLS('ft_entries',JSON.stringify(entries));},[entries]);
+useEffect(()=>{saveLS('ft_tab',JSON.stringify(tab));},[tab]);
+useEffect(()=>{saveLS('ft_mortgageCfg',JSON.stringify(mortgageCfg));},[mortgageCfg]);
+useEffect(()=>{saveLS('ft_mortgageRateChanges',JSON.stringify(mortgageRateChanges));},[mortgageRateChanges]);
+useEffect(()=>{saveLS('ft_mortgageLumpSums',JSON.stringify(mortgageLumpSums));},[mortgageLumpSums]);
+useEffect(()=>{saveLS('ft_mortgageLoanCfg',JSON.stringify(mortgageLoanCfg));},[mortgageLoanCfg]);
+useEffect(()=>{saveLS('ft_mortgagePortions',JSON.stringify(mortgagePortions));},[mortgagePortions]);
+useEffect(()=>{saveLS('ft_assets',JSON.stringify(assets));},[assets]);
+useEffect(()=>{saveLS('ft_liabilities',JSON.stringify(liabilities));},[liabilities]);
+useEffect(()=>{saveLS('ft_freedomMapCfg',JSON.stringify(freedomMapCfg));},[freedomMapCfg]);
+useEffect(()=>{saveLS('ft_kiwisaverCfg',JSON.stringify(kiwisaverCfg));},[kiwisaverCfg]);
+useEffect(()=>{saveLS('ft_monthlyReviews',JSON.stringify(monthlyReviews));},[monthlyReviews]);
+useEffect(()=>{saveLS('ft_recurringDismissed',JSON.stringify(recurringDismissed));},[recurringDismissed]);
+useEffect(()=>{if(backupSnoozeUntil)saveLS('ft_backupReminderSnoozeUntil',JSON.stringify(backupSnoozeUntil));},[backupSnoozeUntil]);
+useEffect(()=>{saveLS('ft_retirementCfg',JSON.stringify(retirementCfg));},[retirementCfg]);
+useEffect(()=>{saveLS('ft_inflationHistory',JSON.stringify(inflationHistory));},[inflationHistory]);
+useEffect(()=>{saveLS('ft_investmentMilestones',JSON.stringify(investmentMilestones));},[investmentMilestones]);
+useEffect(()=>{saveLS('ft_networthSnapshots',JSON.stringify(networthSnapshots));},[networthSnapshots]);
+useEffect(()=>{if(snapshotSkipMonth)saveLS('ft_snapshotSkipMonth',JSON.stringify(snapshotSkipMonth));},[snapshotSkipMonth]);
+useEffect(()=>{saveLS('ft_budgetLimits',JSON.stringify(budgetLimits));},[budgetLimits]);
+useEffect(()=>{saveLS('ft_goals',JSON.stringify(goals));},[goals]);
+useEffect(()=>{saveLS('ft_upcomingPayments',JSON.stringify(upcomingPayments));},[upcomingPayments]);
+useEffect(()=>{saveLS('ft_displayPeriod',JSON.stringify(displayPeriod));},[displayPeriod]);
 // With Akahu off these two start empty, so saving them would wipe the stored bank data.
-useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_transactions',JSON.stringify(allTransactions));},[allTransactions]);
-useEffect(()=>{localStorage.setItem('ft_deletedTxIds',JSON.stringify(deletedTxIds));},[deletedTxIds]);
-useEffect(()=>{localStorage.setItem('ft_bankCheckIgnored',JSON.stringify(bankCheckIgnored));},[bankCheckIgnored]);
-useEffect(()=>{localStorage.setItem('ft_lastSynced',JSON.stringify(lastSynced));},[lastSynced]);
-useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_akahuBalances',JSON.stringify(akahuBalances));},[akahuBalances]);
-useEffect(()=>{localStorage.setItem('ft_akahuAccountMap',JSON.stringify(akahuAccountMap));},[akahuAccountMap]);
-useEffect(()=>{localStorage.setItem('ft_accountSettings',JSON.stringify(accountSettings));},[accountSettings]);
-useEffect(()=>{localStorage.setItem('ft_categoryRules',JSON.stringify(categoryRules));},[categoryRules]);
+useEffect(()=>{if(AKAHU_ENABLED)saveLS('ft_transactions',JSON.stringify(allTransactions));},[allTransactions]);
+useEffect(()=>{saveLS('ft_deletedTxIds',JSON.stringify(deletedTxIds));},[deletedTxIds]);
+useEffect(()=>{saveLS('ft_bankCheckIgnored',JSON.stringify(bankCheckIgnored));},[bankCheckIgnored]);
+useEffect(()=>{saveLS('ft_lastSynced',JSON.stringify(lastSynced));},[lastSynced]);
+useEffect(()=>{if(AKAHU_ENABLED)saveLS('ft_akahuBalances',JSON.stringify(akahuBalances));},[akahuBalances]);
+useEffect(()=>{saveLS('ft_akahuAccountMap',JSON.stringify(akahuAccountMap));},[akahuAccountMap]);
+useEffect(()=>{saveLS('ft_accountSettings',JSON.stringify(accountSettings));},[accountSettings]);
+useEffect(()=>{saveLS('ft_categoryRules',JSON.stringify(categoryRules));},[categoryRules]);
+const[storageFull,setStorageFull]=useState(false);
+useEffect(()=>{const check=()=>setStorageFull(unsavedKeys.size>0);check();window.addEventListener('ledgerly-storage',check);return()=>window.removeEventListener('ledgerly-storage',check);},[]);
 useEffect(()=>{window.scrollTo(0,0);},[view]);
 useEffect(()=>{
 const check=()=>{if(document.visibilityState==='visible'&&dateKey(new Date())!==todayStr)window.location.reload();};
@@ -4144,11 +4154,11 @@ const delta=newTop-chartsAnchor.current;
 if(Math.abs(delta)>1)window.scrollBy({top:delta,behavior:'instant'});
 chartsAnchor.current=null;
 },[displayPeriod,allTime,actualsMode]);
-useEffect(()=>{const params=new URLSearchParams(window.location.search);if(params.get('akahu')==='enable'){localStorage.setItem('ft_akahu_enabled','true');window.location.href=window.location.pathname;}if(params.get('akahu')==='disable'){if(AKAHU_ENABLED&&!confirmAkahuOff()){window.history.replaceState(null,'',window.location.pathname);return;}localStorage.removeItem('ft_akahu_enabled');window.location.href=window.location.pathname;}},[]);
+useEffect(()=>{const params=new URLSearchParams(window.location.search);if(params.get('akahu')==='enable'){saveLS('ft_akahu_enabled','true');window.location.href=window.location.pathname;}if(params.get('akahu')==='disable'){if(AKAHU_ENABLED&&!confirmAkahuOff()){window.history.replaceState(null,'',window.location.pathname);return;}localStorage.removeItem('ft_akahu_enabled');window.location.href=window.location.pathname;}},[]);
 useEffect(()=>{if(!AKAHU_ENABLED)return;if(!lastSynced){handleSync();return;}const hoursSinceSync=(Date.now()-new Date(lastSynced).getTime())/(1000*60*60);if(hoursSinceSync>=6){handleSync();}},[]);
 // The one-off transaction migrations below wait until Akahu is on; run on the empty list they would
 // mark themselves done without touching the stored transactions.
-useEffect(()=>{if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_interestcredit'))return;localStorage.setItem('ft_migration_interestcredit','1');const patterns=['GROSS CR INTEREST','INTEREST CREDIT','CR INTEREST'];setSyncedTransactions(prev=>prev.map(t=>{const desc=(t.description||'').toUpperCase();if(patterns.some(p=>desc.includes(p))){return{...t,amount:Math.abs(t.amount),ledgerlyType:'income',ledgerlyCategory:'Investment Returns',needsReview:false};}return t;}));},[]);
+useEffect(()=>{if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_interestcredit'))return;saveLS('ft_migration_interestcredit','1');const patterns=['GROSS CR INTEREST','INTEREST CREDIT','CR INTEREST'];setSyncedTransactions(prev=>prev.map(t=>{const desc=(t.description||'').toUpperCase();if(patterns.some(p=>desc.includes(p))){return{...t,amount:Math.abs(t.amount),ledgerlyType:'income',ledgerlyCategory:'Investment Returns',needsReview:false};}return t;}));},[]);
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Food'||t.ledgerlyCategory==='Food & Drink'?{...t,ledgerlyCategory:'Groceries'}:t));},[]);
 useEffect(()=>{setEntries(prev=>prev.map(e=>e.category==='Food'?{...e,category:'Groceries'}:e));},[]);
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Dining Out'?{...t,ledgerlyCategory:'Eating & Drinking Out'}:t));setEntries(prev=>prev.map(e=>e.category==='Dining Out'?{...e,category:'Eating & Drinking Out'}:e));},[]);
@@ -4172,12 +4182,12 @@ if(absAmountMatch&&oppositeSign&&differentAccount&&withinTimeWindow)removeIds.ad
 });
 return migrated.filter(t=>!removeIds.has(t.id));
 });
-localStorage.setItem('ft_migration_debtrepay','true');
+saveLS('ft_migration_debtrepay','true');
 },[]);
 // One-off: early rows took the UTC date. Use the local date of the bank's timestamp, as syncs do now.
 useEffect(()=>{
 if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_localdates'))return;
-localStorage.setItem('ft_migration_localdates','1');
+saveLS('ft_migration_localdates','1');
 setSyncedTransactions(prev=>prev.map(t=>{const d=t.timestamp?localDateFromTimestamp(t.timestamp):null;return d&&d!==t.date?{...t,date:d}:t;}));
 },[]);
 // Diagnostic for the 3 Dec 2026 sinking-fund mortgage repayments (see console).
@@ -4185,13 +4195,13 @@ useEffect(()=>{const rows=diagnoseLoanRepayments(syncedTransactions,akahuAccount
 // One-off: pair sinking-fund payouts with the loan repayments they made.
 useEffect(()=>{
 if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_sinkingloanpair'))return;
-localStorage.setItem('ft_migration_sinkingloanpair','1');
+saveLS('ft_migration_sinkingloanpair','1');
 setSyncedTransactions(prev=>{const links=matchSinkingLoanPairs(prev);console.log(`[migration] sinkingloanpair: linked ${links.length} repayment${links.length===1?'':'s'} to sinking-fund payouts`);return applySinkingLoanLinks(prev,links);});
 },[]);
 // One-off: transfers whose legs arrived in different syncs were never paired. Hide plain legs now.
 useEffect(()=>{
 if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_crosssyncpair'))return;
-localStorage.setItem('ft_migration_crosssyncpair','1');
+saveLS('ft_migration_crosssyncpair','1');
 setSyncedTransactions(prev=>{
 const pairs=findTransferPairs(prev,akahuAccountMap);
 const next=applyTransferPairs(prev,pairs,()=>true);
@@ -4202,7 +4212,7 @@ return next;
 
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_mortgageportions'))return;
-localStorage.setItem('ft_migration_mortgageportions','1');
+saveLS('ft_migration_mortgageportions','1');
 if(mortgagePortions.length===0&&mortgageCfg.principal){
 setMortgagePortions([{
 id:1,
@@ -4218,13 +4228,13 @@ setMortgageLoanCfg(prev=>({...prev,startDate:mortgageCfg.startDate||prev.startDa
 },[]);
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_unlinkmortgage'))return;
-localStorage.setItem('ft_migration_unlinkmortgage','1');
+saveLS('ft_migration_unlinkmortgage','1');
 setLiabilities(prev=>prev.map(l=>{if(!l.linkMortgage)return l;const{linkMortgage,...rest}=l;return rest;}));
 },[]);
 // Rate changes and lump sums used month offsets from loan start; store them as dates instead.
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_mortgagedates'))return;
-localStorage.setItem('ft_migration_mortgagedates','1');
+saveLS('ft_migration_mortgagedates','1');
 const legacyStart=mortgagePortions.length===0&&mortgageCfg.principal&&mortgageCfg.startDate?mortgageCfg.startDate:null;
 const start=parseDt(legacyStart||mortgageLoanCfg.startDate||DEFAULT_LOAN_CFG.startDate);
 const toDated=ev=>{if(!ev||ev.date)return ev;const{month,...rest}=ev;return{...rest,date:dateKey(mortgageEventDate({month},start))};};
@@ -4233,7 +4243,7 @@ setMortgagePortions(prev=>prev.map(p=>({...p,rateChanges:(p.rateChanges||[]).map
 // Flag KiwiSaver assets (locked until NZ Super age) from their label, once.
 useEffect(()=>{
 if(localStorage.getItem('ft_migration_kiwisaverflag'))return;
-localStorage.setItem('ft_migration_kiwisaverflag','1');
+saveLS('ft_migration_kiwisaverflag','1');
 setAssets(prev=>prev.map(a=>a.isKiwiSaver===undefined&&/kiwi\s*saver/i.test(a.label||'')?{...a,isKiwiSaver:true}:a));
 },[]);
 
@@ -4284,7 +4294,7 @@ const{items}=await readSyncReply(res,'transactions');
 const mine=new Set(items.filter(t=>accounts.includes(t.account)).map(t=>t.id));
 setSyncedTransactions(prev=>addLoanHistory(prev,items,accounts));
 setDeletedTxIds(prev=>prev.filter(id=>!mine.has(id)));
-localStorage.setItem('ft_migration_loanhistory','1');
+saveLS('ft_migration_loanhistory','1');
 }catch(err){console.error('Loan history not fetched, will try again:',err);}
 }
 async function handleSync(){
@@ -4317,7 +4327,7 @@ setSyncedTransactions(synced.transactions);
 setUpcomingPayments(prev=>markBillsPaid(prev,synced.added));
 setLastSynced(new Date().toISOString());
 setSyncError(null);
-localStorage.setItem('ft_init','true');
+saveLS('ft_init','true');
 await fetchLoanHistory(mortgagePortions.map(relink));
 }catch(err){
 console.error('Sync failed:',err);
@@ -4455,7 +4465,7 @@ const url=URL.createObjectURL(blob);
 const a=document.createElement('a');
 a.href=url;a.download=`ledgerly-backup-${todayStr}.json`;a.click();
 URL.revokeObjectURL(url);
-const at=new Date().toISOString();localStorage.setItem('ft_lastBackupAt',JSON.stringify(at));setLastBackupAt(at);
+const at=new Date().toISOString();saveLS('ft_lastBackupAt',JSON.stringify(at));setLastBackupAt(at);
 }
 function handleImportFile(e){
 const file=e.target.files&&e.target.files[0];
@@ -4467,8 +4477,11 @@ const parsed=JSON.parse(ev.target.result);
 if(parsed.backupVersion!==1||!parsed.data||typeof parsed.data!=='object'){alert('That doesn\'t look like a Ledgerly backup file.');return;}
 const keyCount=Object.keys(parsed.data).length;
 if(!window.confirm(`Restore this backup?\n\nExported: ${parsed.exportedAt?new Date(parsed.exportedAt).toLocaleString('en-NZ'):'unknown'}\n${keyCount} data keys\n\nThis will REPLACE all current data in the app. This cannot be undone.`))return;
-Object.keys(localStorage).filter(k=>k.startsWith('ft_')).forEach(k=>localStorage.removeItem(k));
-Object.entries(parsed.data).forEach(([k,v])=>{if(k.startsWith('ft_'))localStorage.setItem(k,v);});
+const old=Object.keys(localStorage).filter(k=>k.startsWith('ft_')).map(k=>[k,localStorage.getItem(k)]);
+const clear=()=>Object.keys(localStorage).filter(k=>k.startsWith('ft_')).forEach(k=>localStorage.removeItem(k));
+clear();
+try{Object.entries(parsed.data).forEach(([k,v])=>{if(k.startsWith('ft_'))localStorage.setItem(k,v);});}
+catch(err){clear();old.forEach(([k,v])=>localStorage.setItem(k,v));alert('There isn\'t enough storage for that backup. Nothing was changed.');return;}
 window.location.reload();
 }catch(err){alert('Could not read that file.');}
 };
@@ -4479,10 +4492,10 @@ e.target.value='';
 return(
 <div style={{minHeight:"100vh",background:C.bg,fontFamily:F.sans,color:C.t1,paddingBottom:80}}>
 <style>{CSS}</style>
-{keyPrompt&&<SyncKeyForm key={keyPrompt} wrong={keyPrompt==='wrong'} onSave={k=>{localStorage.setItem(API_KEY_LS,k);setKeyPrompt(null);handleSync();}} onCancel={()=>{setKeyPrompt(null);setSyncError('Not synced: the bank sync key is needed.');}}/>}
+{keyPrompt&&<SyncKeyForm key={keyPrompt} wrong={keyPrompt==='wrong'} onSave={k=>{saveLS(API_KEY_LS,k);setKeyPrompt(null);handleSync();}} onCancel={()=>{setKeyPrompt(null);setSyncError('Not synced: the bank sync key is needed.');}}/>}
 <div style={{background:"linear-gradient(180deg,#0f172a 0%,#0a0f1e 100%)",borderBottom:`1px solid ${C.border}`,padding:"14px 24px 12px",paddingTop:'env(safe-area-inset-top)',position:"sticky",top:0,zIndex:50}}>
 <div style={{maxWidth:720,margin:"0 auto"}}>
-<div style={{fontFamily:"'DM Serif Display',serif",fontSize:26,letterSpacing:"-0.5px",marginBottom:12}} onClick={()=>{setHeaderTapCount(prev=>{const next=prev+1;clearTimeout(headerTapTimer.current);if(next>=5){const enabled=localStorage.getItem('ft_akahu_enabled')==='true';if(enabled){if(!confirmAkahuOff())return 0;localStorage.removeItem('ft_akahu_enabled');alert('Akahu sync disabled. Reloading...');}else{localStorage.setItem('ft_akahu_enabled','true');alert('Akahu sync enabled. Reloading...');}window.location.reload();return 0;}headerTapTimer.current=setTimeout(()=>setHeaderTapCount(0),1500);return next;});}}>Ledgerly</div>
+<div style={{fontFamily:"'DM Serif Display',serif",fontSize:26,letterSpacing:"-0.5px",marginBottom:12}} onClick={()=>{setHeaderTapCount(prev=>{const next=prev+1;clearTimeout(headerTapTimer.current);if(next>=5){const enabled=localStorage.getItem('ft_akahu_enabled')==='true';if(enabled){if(!confirmAkahuOff())return 0;localStorage.removeItem('ft_akahu_enabled');alert('Akahu sync disabled. Reloading...');}else{saveLS('ft_akahu_enabled','true');alert('Akahu sync enabled. Reloading...');}window.location.reload();return 0;}headerTapTimer.current=setTimeout(()=>setHeaderTapCount(0),1500);return next;});}}>Ledgerly</div>
 <div style={{display:"flex",gap:4,alignItems:"center"}}>
 {[{key:"weekly",label:"W"},{key:"fortnightly",label:"Fn"},{key:"monthly",label:"M"},{key:"yearly",label:"Y"}].map(p=><button key={p.key} onClick={()=>{captureChartsAnchor();setDisplayPeriod(p.key);setAllTime(false);}} style={{border:`1px solid ${displayPeriod===p.key&&!allTime?C.green:C.border}`,borderRadius:8,padding:"5px 10px",fontSize:12,fontWeight:700,cursor:"pointer",background:displayPeriod===p.key&&!allTime?"rgba(110,231,183,.1)":"none",color:displayPeriod===p.key&&!allTime?C.green:C.t3,whiteSpace:"nowrap"}}>{p.label}</button>)}
 </div>
@@ -4492,6 +4505,7 @@ return(
 <div style={{maxWidth:720,margin:"0 auto",padding:"20px 16px 0"}}>
 
 {view==="dashboard"&&<>
+{storageFull&&<div role="alert" style={{display:"flex",alignItems:"center",gap:8,background:"rgba(251,113,133,.08)",border:"1px solid rgba(251,113,133,.35)",borderRadius:10,padding:"7px 12px",marginBottom:10,fontSize:12,color:C.red}}><span style={{flex:1}}>Storage full: export a backup. Your latest changes aren't saved.</span><button onClick={exportData} className="rb">Export</button></div>}
 {showBackupBanner&&<div style={{display:"flex",alignItems:"center",gap:8,background:"rgba(251,191,36,.08)",border:"1px solid rgba(251,191,36,.3)",borderRadius:10,padding:"7px 12px",marginBottom:10,fontSize:12}}>
 <button onClick={exportData} style={{flex:1,textAlign:"left",background:"none",border:"none",color:C.amber,cursor:"pointer",fontSize:12,fontFamily:F.sans,padding:0}}>{backupAgeDays==null?"No backup yet":`Last backup ${backupAgeDays} day${backupAgeDays===1?"":"s"} ago`} · <span style={{textDecoration:"underline"}}>Export now</span></button>
 <button onClick={()=>setBackupSnoozeUntil(new Date(Date.now()+7*DAY_MS).toISOString())} title="Remind me in 7 days" style={{background:"none",border:"none",color:C.t4,cursor:"pointer",fontSize:15,padding:0}}>×</button>
@@ -4857,10 +4871,10 @@ Import backup
 void lastSynced;void syncedTransactions;
 const storageUsed=Object.keys(localStorage).filter(key=>key.startsWith('ft_')).reduce((total,key)=>{const item=localStorage.getItem(key);return total+(item?new Blob([item]).size:0);},0);
 const storageMB=(storageUsed/(1024*1024)).toFixed(1);
-const storagePct=Math.min((storageUsed/(50*1024*1024))*100,100);
+const storagePct=Math.min((storageUsed/(5*1024*1024))*100,100);
 return(
 <div style={{marginTop:32,paddingBottom:32,marginBottom:16}}>
-<div style={{fontSize:10,color:C.t4,marginBottom:4}}>Storage: {storageMB}MB / 50MB</div>
+<div style={{fontSize:10,color:C.t4,marginBottom:4}}>Storage: {storageMB}MB / 5MB</div>
 <div style={{height:3,background:C.border,borderRadius:2,overflow:"hidden"}}>
 <div style={{height:"100%",width:`${storagePct}%`,background:storagePct>80?C.red:storagePct>60?C.amber:C.green,borderRadius:2,transition:"width .5s ease"}}/>
 </div>
