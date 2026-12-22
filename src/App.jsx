@@ -643,13 +643,29 @@ return{start,end:fullEnd>t?t:fullEnd,fullEnd,inProgress:fullEnd>t};
 const monthKeyOf=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}`;
 const MON_LONG=["January","February","March","April","May","June","July","August","September","October","November","December"];
 // ── RECURRING CHARGES ──
-const RECUR_BUCKETS=[{key:'weekly',label:'Weekly',lo:4,hi:10,perYear:52},{key:'fortnightly',label:'Fortnightly',lo:11,hi:17,perYear:26},{key:'monthly',label:'Monthly',lo:25,hi:34,perYear:12},{key:'quarterly',label:'Quarterly',lo:88,hi:94,perYear:4},{key:'yearly',label:'Yearly',lo:362,hi:368,perYear:1}];
+const RECUR_BUCKETS=[{label:'Weekly',days:7,slack:2,perYear:52,min:4},{label:'Fortnightly',days:14,slack:3,perYear:26,min:4},{label:'Monthly',days:30.44,slack:5,perYear:12,min:3},{label:'Every 2 months',days:60.9,slack:9,perYear:6,min:3},{label:'Quarterly',days:91.3,slack:10,perYear:4,min:3},{label:'Yearly',days:365.25,slack:15,perYear:1,min:3}];
+// Regular shopping isn't a subscription, however regular it is: supermarkets, fuel and transport, cafés.
+const NOT_RECURRING_CATS=new Set(['Groceries','Transport','Eating & Drinking Out']);
+// One merchant's payments split into separate charges by amount. A payment joins the charge whose current
+// price is nearest, within 30% (a price change), or is about twice it (a catch-up).
+function splitByAmount(txs){
+const streams=[];
+[...txs].sort((a,b)=>a.date.localeCompare(b.date)).forEach(t=>{
+const amt=Math.abs(t.amount);if(!amt)return;
+const near=streams.map(s=>({s,d:Math.abs(amt-s.price)/s.price})).filter(x=>x.d<=0.3).sort((a,b)=>a.d-b.d)[0];
+if(near){const s=near.s;if(near.d>0.1){s.steps++;s.atPrice=[];}s.price=amt;s.atPrice.push(amt);s.items.push(t);return;}
+const twice=streams.find(s=>Math.abs(amt-2*s.price)<=0.05*2*s.price);
+if(twice){twice.items.push(t);twice.doubles++;return;}
+streams.push({first:amt,price:amt,atPrice:[amt],steps:0,doubles:0,items:[t]});
+});
+return streams;
+}
 const normaliseDesc=d=>(d||'').toUpperCase().replace(/\b\d{1,4}[\/\-.]\d{1,2}([\/\-.]\d{2,4})?\b/g,' ').replace(/\d+/g,' ').replace(/\s+/g,' ').trim();
 function detectRecurring(transactions,dismissed=[]){
 const skip=t=>t.ledgerlyType!=='expense'||t.isSavingsDeposit||t.isSinkingFundDeposit||t.isSinkingFundPayout||t.isDebtRepayment||(t.type||'').toUpperCase()==='TRANSFER';
 const groups={};
 transactions.forEach(t=>{
-if(skip(t))return;
+if(skip(t)||NOT_RECURRING_CATS.has(t.ledgerlyCategory))return;
 const key=t.merchant&&t.merchant.trim()?`m:${t.merchant.trim().toLowerCase()}`:`d:${normaliseDesc(t.description)}`;
 if(key==='d:')return;
 (groups[key]=groups[key]||{key,name:t.merchant&&t.merchant.trim()?t.merchant.trim():normaliseDesc(t.description),txs:[]}).txs.push(t);
@@ -659,16 +675,24 @@ const median=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n%2?s[(n-1)/2
 const out=[];
 Object.values(groups).forEach(g=>{
 if(g.txs.length<3||dismissed.includes(g.key))return;
-const txs=[...g.txs].sort((a,b)=>a.date.localeCompare(b.date));
-const intervals=txs.slice(1).map((t,i)=>daysBetween(parseDt(txs[i].date),parseDt(t.date)));
-const bucket=RECUR_BUCKETS.find(b=>intervals.every(d=>d>=b.lo&&d<=b.hi));
-if(!bucket)return;
-const amts=txs.map(t=>Math.abs(t.amount)),med=median(amts);
-if(!amts.every(a=>Math.abs(a-med)<=med*0.1))return;
-const interval=median(intervals);
-const last=txs[txs.length-1];
-if(daysBetween(parseDt(last.date),today)>1.5*interval)return; // lapsed
-out.push({key:g.key,name:g.name,frequency:bucket.label,amount:med,annual:med*bucket.perYear,lastDate:last.date,count:txs.length,category:last.ledgerlyCategory});
+splitByAmount(g.txs).forEach(s=>{
+const key=`${g.key}#${s.first}`;if(dismissed.includes(key))return;
+const recent=s.items.slice(-13),n=recent.length; // judge on the last dozen gaps
+if(s.steps>Math.max(1,Math.floor(s.items.length/10)))return; // the amount keeps moving: usage, not a fixed charge
+const gaps=recent.slice(1).map((t,i)=>daysBetween(parseDt(recent[i].date),parseDt(t.date)));
+const last=recent[n-1],since=daysBetween(parseDt(last.date),today),span=daysBetween(parseDt(recent[0].date),parseDt(last.date));
+let best=null;
+RECUR_BUCKETS.forEach(b=>{
+if(n<b.min||since>2*b.days+b.slack)return; // more than one missed: lapsed
+const onTime=gaps.filter(d=>Math.abs(d-b.days)<=b.slack).length/gaps.length;
+if(onTime<(n<=3?1:0.6))return; // a few can be late, missed or doubled up
+const made=(n+s.doubles-1)/(span/b.days);if(made<0.7||made>1.35)return;
+if(!best||onTime>best.onTime)best={...b,onTime};
+});
+if(!best)return;
+const amount=Math.round(median(s.atPrice)*100)/100;
+out.push({key,name:g.name,frequency:best.label,amount,annual:amount*best.perYear,lastDate:last.date,count:s.items.length,category:last.ledgerlyCategory});
+});
 });
 return out.sort((a,b)=>b.annual-a.annual);
 }
