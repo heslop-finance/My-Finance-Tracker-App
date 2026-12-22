@@ -1026,6 +1026,13 @@ return(
 }
 
 // ── CALENDAR ──────────────────────────────────────────────────
+// Entries that fall in a month, each at its monthly amount. The month tile and its detail both use this.
+function monthEntryTotals(entries,y,m){
+const days=datesInRange(new Date(y,m,1),new Date(y,m+1,0));
+const list=entries.filter(e=>days.some(d=>occursOn(e,d)));
+const inc=list.filter(e=>e.type==='income'),exp=list.filter(e=>e.type==='expense');const sum=l=>l.reduce((s,e)=>s+periodAmt(e,30.44),0);
+return{inc,exp,totalIn:sum(inc),totalOut:sum(exp)};
+}
 function CalendarWidget({entries,displayPeriod,actualsMode=false,syncedTransactions=[]}){
 const isYearly=displayPeriod==="yearly";
 const isAllYears=displayPeriod==="allyears";
@@ -1174,12 +1181,7 @@ return(<>
 if(isYearly){
 let mInc=[],mExp=[],mTotalIn=0,mTotalOut=0;
 if(selMonth!==null){
-const seenIds=new Set();const monthEntries=[];
-datesInRange(new Date(calYear,selMonth,1),new Date(calYear,selMonth+1,0)).forEach(d=>{entries.filter(e=>occursOn(e,d)).forEach(e=>{if(!seenIds.has(e.id)){seenIds.add(e.id);monthEntries.push(e);}});});
-mInc=monthEntries.filter(e=>e.type==="income");
-mExp=monthEntries.filter(e=>e.type==="expense");
-mTotalIn=mInc.reduce((s,e)=>s+periodAmt(e,30.44),0);
-mTotalOut=mExp.reduce((s,e)=>s+periodAmt(e,30.44),0);
+const r=monthEntryTotals(entries,calYear,selMonth);mInc=r.inc;mExp=r.exp;mTotalIn=r.totalIn;mTotalOut=r.totalOut;
 }
 return(
 <div className="card" style={{padding:16}}>
@@ -1192,7 +1194,6 @@ return(
 </Row>
 <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
 {Array.from({length:12},(_,m)=>{
-const from=new Date(calYear,m,1),to=new Date(calYear,m+1,0);
 let inc=0,exp=0;
 if(actualsMode){
 const mStr=`${calYear}-${pad(m+1)}`;
@@ -1201,7 +1202,7 @@ if(isIncomeTx(t))inc+=Math.abs(t.amount);
 else if(isOutflowTx(t))exp+=Math.abs(t.amount);
 });
 }else{
-datesInRange(from,to).forEach(d=>{inc+=dailyTotal(entries,d,"income");exp+=dailyTotal(entries,d,"expense");});
+const r=monthEntryTotals(entries,calYear,m);inc=r.totalIn;exp=r.totalOut;
 }
 const isCurrentMonth=calYear===today.getFullYear()&&m===today.getMonth();
 return(
@@ -1301,7 +1302,10 @@ for(let i=0;i<firstDay;i++)cells.push(null);
 for(let d=1;d<=daysInMonth;d++)cells.push(d);
 const selEntries=sel?entries.filter(e=>occursOn(e,sel)):[];
 const selInc=selEntries.filter(e=>e.type==="income");
-const selExp=selEntries.filter(e=>e.type==="expense");
+// Actuals: real days leave out transfers to savings, so days to come do too (listed, not totalled).
+const isSavingEntry=e=>actualsMode&&SAVINGS_CATS.has(e.category)&&!INVEST_CATS.has(e.category);
+const selSav=selEntries.filter(e=>e.type==="expense"&&isSavingEntry(e));
+const selExp=selEntries.filter(e=>e.type==="expense"&&!isSavingEntry(e));
 const selTotalIn=selInc.reduce((s,e)=>s+e.amount,0);
 const selTotalOut=selExp.reduce((s,e)=>s+e.amount,0);
 return(
@@ -1324,7 +1328,7 @@ const dStr=dateKey(date);
 const isFutureDate=date>today;
 const dayTxns=actualsMode&&!isFutureDate?syncedTransactions.filter(t=>t.date===dStr):null;
 const inc=actualsMode&&!isFutureDate?dayTxns.filter(t=>isIncomeTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'income');
-const exp=actualsMode&&!isFutureDate?dayTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries,date,'expense');
+const exp=actualsMode&&!isFutureDate?dayTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0):dailyTotal(entries.filter(e=>!isSavingEntry(e)),date,'expense');
 const isToday=dateKey(date)===todayStr;
 const isSel=sel&&dateKey(date)===dateKey(sel);
 const hasAct=inc>0||exp>0;
@@ -1407,6 +1411,15 @@ return(<>
 <div key={e.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:"rgba(251,113,133,.06)",borderRadius:8,marginBottom:4,borderLeft:`2px solid ${C.red}`}}>
 <div><div style={{fontSize:12,fontWeight:600,color:C.t1}}>{e.label}</div><div style={{fontSize:10,color:C.t4}}>{e.category}{e.recur!=="One-off"?` · ${e.recur}`:""}</div></div>
 <Mono color={C.red} size={13}>−{fmt(e.amount)}</Mono>
+</div>
+))}
+</>}
+{selSav.length>0&&<>
+<Label color={C.cyan} mb={6}>Savings</Label>
+{selSav.map(e=>(
+<div key={e.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:"rgba(6,182,212,.06)",borderRadius:8,marginBottom:4,borderLeft:`2px solid ${C.cyan}`}}>
+<div><div style={{fontSize:12,fontWeight:600,color:C.t1}}>{e.label}</div><div style={{fontSize:10,color:C.t4}}>{e.category}{e.recur!=="One-off"?` · ${e.recur}`:""}</div></div>
+<Mono color={C.cyan} size={13}>+{fmt(e.amount)}</Mono>
 </div>
 ))}
 </>}
