@@ -96,16 +96,16 @@ if(!transactions.length)return null;
 const range=getPeriodRange(periodKey,0);const t0=parseDt(todayStr);const yearly=periodKey==='yearly';
 const d=yearly?t0.getMonth()+1:Math.round((t0-range.start)/86400000)+1;
 const length=yearly?12:range.length;
-const sum=(from,to)=>{const a=dateKey(from),b=dateKey(to);return transactions.filter(t=>t.date>=a&&t.date<=b&&filter(t)).reduce((s,t)=>s+Math.abs(t.amount),0);};
+const sum=(from,to,f=filter)=>{const a=dateKey(from),b=dateKey(to);return transactions.filter(t=>t.date>=a&&t.date<=b&&f(t)).reduce((s,t)=>s+Math.abs(t.amount),0);};
 const cutOf=r=>{if(yearly)return new Date(r.start.getFullYear(),d,0);const c=new Date(r.start);c.setDate(c.getDate()+d-1);return c;};
 const earliest=transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date);
 const spent=sum(range.start,t0);
-const past=[];
+const usually=t=>isRepeating(t)&&filter(t);const past=[];
 for(let k=1;k<=3;k++){
 const r=getPeriodRange(periodKey,-k);
 if(dateKey(r.start)<earliest||!getTransactionsForPeriod(transactions,r).length)continue;
 const cut=cutOf(r);const next=new Date(cut);next.setDate(next.getDate()+1);
-past.push({byNow:sum(r.start,cut),rest:next>r.fullEnd?0:sum(next,r.fullEnd)});
+past.push({byNow:sum(r.start,cut,usually),rest:next>r.fullEnd?0:sum(next,r.fullEnd,usually)});
 }
 const avg=k=>past.length?past.reduce((a,p)=>a+p[k],0)/past.length:null;
 const restAvg=avg('rest');
@@ -122,6 +122,8 @@ days.forEach(d=>{if(occursOn(e,d))total+=Number(e.amount)||0;});
 return total;
 }
 const isOutflowTx=t=>t.ledgerlyType==='expense'&&!(t.isSavingsDeposit&&!INVEST_CATS.has(t.ledgerlyCategory))&&!t.isSinkingFundDeposit&&!t.linkedPayoutId;
+// "Doesn't repeat": counts in its own period, but not in long-run averages, projections or FI figures.
+const isRepeating=t=>!t.oneOff;
 const isTrueExpTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 const fmtRangeDay=d=>`${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`;
 // Paydays on the fortnightly cycle that fall in a given month.
@@ -397,14 +399,14 @@ return base>0?ff.reduce((s,a)=>s+(Number(a.value)||0)*(Number(a.feeOcf)||0),0)/b
 }
 const isSpendTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 // Sum matching transactions over the last windowDays, annualised by the days actually covered
-// (data may start less than windowDays ago).
+// (data may start less than windowDays ago). A long-run figure, so rows marked "Doesn't repeat" stay out.
 function txWindowAnnual(transactions,filter,windowDays){
 if(!transactions.length)return null;
 const today=parseDt(todayStr);
 const earliest=transactions.reduce((m,t)=>t.date<m?t.date:m,transactions[0].date);
 const days=Math.max(1,Math.min(windowDays,daysBetween(parseDt(earliest),today)));
 const from=new Date(today);from.setDate(from.getDate()-windowDays);const fromKey=dateKey(from);
-const total=transactions.filter(t=>t.date>fromKey&&t.date<=todayStr&&filter(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
+const total=transactions.filter(t=>t.date>fromKey&&t.date<=todayStr&&isRepeating(t)&&filter(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 return{annual:total*365/days,days,total};
 }
 function lifelongSpending(transactions,entries,endingCats){
@@ -3225,6 +3227,10 @@ style={{background:t.needsReview?"rgba(251,191,36,.06)":C.bg,border:`1px solid $
 <button onClick={()=>setTxEditingId(null)} style={{background:"none",border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 12px",color:C.t4,fontSize:11,cursor:"pointer"}}>Cancel</button>
 </div>
 <div style={{fontSize:10,color:C.t4,marginTop:6}}>"Save as rule" will automatically categorise all future {t.merchant||t.description} transactions</div>
+<div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:10,paddingTop:10,borderTop:`1px solid ${C.border}`}}>
+<div style={{fontSize:11,color:C.t3,maxWidth:'75%'}}>Doesn't repeat? (counts now, but stays out of averages, projections and your Freedom date)</div>
+<button aria-label="Doesn't repeat" onClick={()=>setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,oneOff:x.oneOff?undefined:true}:x))} style={{background:t.oneOff?'rgba(110,231,183,.15)':'none',border:`1px solid ${t.oneOff?C.green:C.t5}`,borderRadius:6,padding:'4px 10px',color:t.oneOff?C.green:C.t4,fontSize:11,fontWeight:600,cursor:'pointer',flexShrink:0}}>{t.oneOff?'Yes':'No'}</button>
+</div>
 {t.isDebtRepayment&&(
 <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:10,paddingTop:10,borderTop:`1px solid ${C.border}`}}>
 <div style={{fontSize:11,color:C.t3,maxWidth:'75%'}}>Funded from a sinking fund? (excludes from Outgoings/Expense Ratio, stays visible in charts and calendar)</div>
@@ -3602,9 +3608,9 @@ const cur=rates(0),prev=rates(-1);
 const six=[0,-1,-2,-3,-4,-5].map(rates).filter(Boolean);
 const avg=key=>{const v=six.map(r=>r[key]).filter(x=>x!=null);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;};
 // categories most above their 3-month average
-const catTotals=k=>{const r=monthRange(y,m+k);if(!hasData(r))return null;const sk=dateKey(r.start),ek=dateKey(r.fullEnd);const map={};transactions.forEach(t=>{if(t.date>=sk&&t.date<=ek&&isTrueExpTx(t)){const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);}});return map;};
+const catTotals=(k,keep=()=>true)=>{const r=monthRange(y,m+k);if(!hasData(r))return null;const sk=dateKey(r.start),ek=dateKey(r.fullEnd);const map={};transactions.forEach(t=>{if(t.date>=sk&&t.date<=ek&&isTrueExpTx(t)&&keep(t)){const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);}});return map;};
 const curCats=catTotals(0)||{};
-const priorCats=[-1,-2,-3].map(catTotals).filter(Boolean);
+const priorCats=[-1,-2,-3].map(k=>catTotals(k,isRepeating)).filter(Boolean);
 const overs=Object.entries(curCats).map(([c,v])=>{const a=priorCats.length?priorCats.reduce((s,mp)=>s+(mp[c]||0),0)/priorCats.length:0;return{cat:c,amount:v,avg:a,over:v-a,pct:a>0?(v-a)/a*100:null};}).filter(x=>x.over>0.005&&priorCats.length).sort((a,b)=>b.over-a.over).slice(0,3);
 // net worth change: first snapshot of the month to the first of the next month (≈ month end), else the month's last
 const sorted=[...snapshots].sort((a,b)=>a.date.localeCompare(b.date));
