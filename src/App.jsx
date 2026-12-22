@@ -147,6 +147,9 @@ return out;
 const isOutflowTx=t=>t.ledgerlyType==='expense'&&!(t.isSavingsDeposit&&!INVEST_CATS.has(t.ledgerlyCategory))&&!t.isSinkingFundDeposit&&!t.linkedPayoutId;
 // "Doesn't repeat": counts in its own period, but not in long-run averages, projections or FI figures.
 const isRepeating=t=>!t.oneOff;
+// Interest and other money in can carry the savings flag from an old sync: it's income, never savings.
+const isSavingsRow=t=>t.ledgerlyType==='expense'&&(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory));
+const isSavingsDepositRow=t=>t.ledgerlyType==='expense'&&!!t.isSavingsDeposit;
 const isTrueExpTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&t.fundedFromTreat!=='sinking'&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 const fmtRangeDay=d=>`${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`;
 // Paydays on the fortnightly cycle that fall in a given month.
@@ -448,7 +451,7 @@ return out;
 // "Doesn't repeat". null with fewer than three cycles: use the budget instead.
 function recentActuals(transactions){
 const cycles=recentCycles(transactions,6);if(cycles.length<3)return null;
-const rates=cycles.map(txs=>{const keep=txs.filter(isRepeating);const s=f=>keep.filter(f).reduce((a,t)=>a+Math.abs(t.amount),0);return{income:s(isIncomeTx),trueExp:s(isTrueExpTx),saved:s(t=>t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))};});
+const rates=cycles.map(txs=>{const keep=txs.filter(isRepeating);const s=f=>keep.filter(f).reduce((a,t)=>a+Math.abs(t.amount),0);return{income:s(isIncomeTx),trueExp:s(isTrueExpTx),saved:s(isSavingsRow)};});
 const avg=k=>rates.reduce((a,r)=>a+r[k],0)/rates.length;
 return{income:avg('income'),trueExp:avg('trueExp'),saved:avg('saved'),cycles:cycles.length};
 }
@@ -627,7 +630,7 @@ const sum=f=>txs.filter(f).reduce((s,t)=>s+Math.abs(t.amount),0);
 const income=sum(t=>isIncomeTx(t));
 const kiwisaver=ksForPeriod(kiwisaverCfg,{actuals:true,txs}).total;
 const trueExpenses=sum(isTrueExpTx);
-const savings=sum(t=>(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))&&!INVEST_CATS.has(t.ledgerlyCategory));
+const savings=sum(t=>isSavingsRow(t)&&!INVEST_CATS.has(t.ledgerlyCategory));
 const investments=sum(t=>INVEST_CATS.has(t.ledgerlyCategory));
 const homeEquityEstimated=heEst.filter(r=>r.date>=sk&&r.date<=ek).reduce((s,r)=>s+r.principal,0);
 const homeEquity=repaymentSplits.filter(r=>r.date>=sk&&r.date<=ek).reduce((s,r)=>s+r.principal,0)+homeEquityEstimated;
@@ -1059,7 +1062,7 @@ if(!isFuture){
 if(actualsMode){
 syncedTransactions.filter(t=>t.date.startsWith(String(y))).forEach(t=>{
 if(isIncomeTx(t))inc+=Math.abs(t.amount);
-else if(t.isSavingsDeposit)sav+=Math.abs(t.amount);
+else if(isSavingsDepositRow(t))sav+=Math.abs(t.amount);
 else if(isOutflowTx(t))exp+=Math.abs(t.amount);
 });
 }else{
@@ -1120,7 +1123,7 @@ const yStr=String(selYearData.year);
 const yTxns=syncedTransactions.filter(t=>t.date.startsWith(yStr));
 const yInc=yTxns.filter(t=>isIncomeTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 const yExp=yTxns.filter(t=>isOutflowTx(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
-const ySav=yTxns.filter(t=>t.isSavingsDeposit).reduce((s,t)=>s+Math.abs(t.amount),0);
+const ySav=yTxns.filter(isSavingsDepositRow).reduce((s,t)=>s+Math.abs(t.amount),0);
 const monthRows=Array.from({length:12},(_,m)=>{
 const mStr=`${yStr}-${pad(m+1)}`;
 const mTxns=yTxns.filter(t=>t.date.startsWith(mStr));
@@ -1230,7 +1233,7 @@ const mStr=`${calYear}-${pad(selMonth+1)}`;
 const mTxns=syncedTransactions.filter(t=>t.date.startsWith(mStr));
 const incTxns=mTxns.filter(t=>isIncomeTx(t));
 const expTxns=mTxns.filter(t=>isOutflowTx(t));
-const savTxns=mTxns.filter(t=>t.isSavingsDeposit);
+const savTxns=mTxns.filter(isSavingsDepositRow);
 const totalIn=incTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
 const totalOut=expTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
 return(<>
@@ -1363,7 +1366,7 @@ const dStr=dateKey(sel);
 const dayTxns=syncedTransactions.filter(t=>t.date===dStr);
 const incTxns=dayTxns.filter(t=>isIncomeTx(t));
 const expTxns=dayTxns.filter(t=>isOutflowTx(t));
-const savTxns=dayTxns.filter(t=>t.isSavingsDeposit);
+const savTxns=dayTxns.filter(isSavingsDepositRow);
 const totalIn=incTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
 const totalOut=expTxns.reduce((s,t)=>s+Math.abs(t.amount),0);
 return(<>
@@ -4391,7 +4394,7 @@ if(!actualsMode||actualsOffset!==0||!['weekly','fortnightly','monthly'].includes
 const pr=projectPeriodSpend(syncedTransactions,displayPeriod,isTrueExpTx);
 if(!pr||!pr.periods)return null;
 // Same rows as Left over: spending, savings and investments.
-const all=projectPeriodSpend(syncedTransactions,displayPeriod,t=>isTrueExpTx(t)||(t.ledgerlyType==='expense'&&(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))));
+const all=projectPeriodSpend(syncedTransactions,displayPeriod,t=>isTrueExpTx(t)||isSavingsRow(t));
 const due=incomeStillDue(entries,syncedTransactions,pr.range);
 const spent=pr.spent,usual=pr.usual;
 const color=spent<=usual*1.05?C.green:spent<=usual*1.2?C.amber:C.red;
