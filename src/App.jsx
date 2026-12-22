@@ -3818,9 +3818,12 @@ const box={background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padd
 const h={fontSize:11,color:C.t3,textTransform:'uppercase',letterSpacing:'.07em',fontWeight:700,marginBottom:10};
 const signed=v=>`${v>=0?'+':'−'}${fmtS(Math.abs(v))}`;
 return(
-<div style={{position:'fixed',inset:0,background:C.bg,zIndex:300,overflowY:'auto'}}>
-<div style={{maxWidth:720,margin:'0 auto',padding:'20px 16px 60px'}}>
+<div style={{position:'fixed',inset:0,background:C.bg,zIndex:300,display:'flex',flexDirection:'column'}}>
+<div style={{flexShrink:0,background:C.bg,padding:'calc(env(safe-area-inset-top) + 12px) 16px 0'}}><div style={{maxWidth:688,margin:'0 auto'}}>
 <Row mb={16}><div><div style={{fontSize:11,color:C.t4,textTransform:'uppercase',letterSpacing:'.08em'}}>Monthly review</div><div style={{fontSize:22,fontWeight:700,color:C.t1}}>{monthName} {new Date(y,m,1).getFullYear()}</div></div><button onClick={onClose} className="rb">Done</button></Row>
+</div></div>
+<div style={{flex:1,minHeight:0,overflowY:'auto'}}>
+<div style={{maxWidth:720,margin:'0 auto',padding:'0 16px calc(env(safe-area-inset-bottom) + 60px)'}}>
 <div style={{...box,background:'rgba(110,231,183,.08)',border:`1px solid rgba(110,231,183,.3)`}}><div style={{fontSize:11,color:C.green,fontWeight:700,marginBottom:4}}>THIS MONTH'S ONE THING</div><div style={{fontSize:15,fontWeight:700,color:C.t1}}>{action.t}</div><div style={{fontSize:12,color:C.t3,marginTop:3}}>{action.d}</div></div>
 <div style={box}><div style={h}>Net worth change</div>
 {!nwRows?<div style={{fontSize:12,color:C.t5,fontStyle:'italic'}}>Needs a snapshot from the start of {monthName} and one from its end (or the 1st of the next month).</div>:nwRows.map(r=>(
@@ -3845,6 +3848,7 @@ return(
 {pastReviews.length>0&&<div style={box}><div style={h}>Past reviews</div>
 {pastReviews.map(r=>{const[ry,rm]=r.month.split('-').map(Number);return(<div key={r.month} style={{padding:'6px 0',borderTop:`1px solid ${C.border}`}}><div style={{fontSize:11,color:C.t4}}>{MON_LONG[rm-1]} {ry}</div><div style={{fontSize:13,color:C.t2,marginTop:2}}>{r.note}</div></div>);})}
 </div>}
+</div>
 </div>
 </div>
 );
@@ -4507,7 +4511,7 @@ return(
 <div style={{minHeight:"100vh",background:C.bg,fontFamily:F.sans,color:C.t1,paddingBottom:80}}>
 <style>{CSS}</style>
 {keyPrompt&&<SyncKeyForm key={keyPrompt} wrong={keyPrompt==='wrong'} onSave={k=>{saveLS(API_KEY_LS,k);setKeyPrompt(null);handleSync();}} onCancel={()=>{setKeyPrompt(null);setSyncError('Not synced: the bank sync key is needed.');}}/>}
-<div style={{background:"linear-gradient(180deg,#0f172a 0%,#0a0f1e 100%)",borderBottom:`1px solid ${C.border}`,padding:"14px 24px 12px",paddingTop:'env(safe-area-inset-top)',position:"sticky",top:0,zIndex:50}}>
+<div style={{background:"linear-gradient(180deg,#0f172a 0%,#0a0f1e 100%)",borderBottom:`1px solid ${C.border}`,padding:"14px 24px 12px",paddingTop:'calc(env(safe-area-inset-top) + 8px)',position:"sticky",top:0,zIndex:50}}>
 <div style={{maxWidth:720,margin:"0 auto"}}>
 <div style={{fontFamily:"'DM Serif Display',serif",fontSize:26,letterSpacing:"-0.5px",marginBottom:12}} onClick={()=>{setHeaderTapCount(prev=>{const next=prev+1;clearTimeout(headerTapTimer.current);if(next>=5){const enabled=localStorage.getItem('ft_akahu_enabled')==='true';if(enabled){if(!confirmAkahuOff())return 0;localStorage.removeItem('ft_akahu_enabled');alert('Akahu sync disabled. Reloading...');}else{saveLS('ft_akahu_enabled','true');alert('Akahu sync enabled. Reloading...');}window.location.reload();return 0;}headerTapTimer.current=setTimeout(()=>setHeaderTapCount(0),1500);return next;});}}>Ledgerly</div>
 <div style={{display:"flex",gap:4,alignItems:"center"}}>
