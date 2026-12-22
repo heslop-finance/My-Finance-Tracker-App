@@ -3938,7 +3938,7 @@ return(
 <div style={{fontSize:13,color:r.extraF>0?C.amber:C.t2,fontWeight:600}}>{r.extraF>0?`+${fmt(r.extraF)} per fortnight`:'No mortgage repayments affected'}</div>
 <div style={{fontSize:10,color:C.t4,marginTop:4}}>Expense Ratio {fmtPct(r.er)} → {fmtPct(r.rateER)}</div></div>
 <div style={box}><div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>Flatmate leaves (−{fmt(rentalLost)}/fortnight)</div>
-<div style={{fontSize:13,color:r.flatLeftOver<0?C.red:C.t1,fontWeight:600}}>Left over {r.flatLeftOver<0?'−':''}{fmt(Math.abs(r.flatLeftOver))} per fortnight <span style={{fontSize:11,color:C.t4,fontWeight:400}}>(now {fmt(r.leftOver)})</span></div>
+<div style={{fontSize:13,color:r.flatLeftOver<0?C.red:C.t1,fontWeight:600}}>Left over {r.flatLeftOver<0?'−':''}{fmt(Math.abs(r.flatLeftOver))} per fortnight <span style={{fontSize:11,color:C.t4,fontWeight:400}}>(now {r.leftOver<0?'−':''}{fmt(Math.abs(r.leftOver))})</span></div>
 <div style={{fontSize:10,color:C.t4,marginTop:4}}>Expense Ratio {fmtPct(r.er)} → {fmtPct(r.flatER)} · based on {r.base.src}</div></div>
 <div style={{...box,marginBottom:0,borderColor:okAll?'rgba(110,231,183,.35)':'rgba(251,113,133,.35)'}}><div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>All three together</div>
 <div style={{fontSize:13,color:okAll?C.green:C.red,fontWeight:600}}>Buffer lasts {fmtMonths(r.allLasts)}</div>
