@@ -3674,7 +3674,9 @@ let rows=[...base,...processed.filter(t=>!isStored(t))];
 rows=applySinkingLoanLinks(rows,matchSinkingLoanPairs(rows));
 // Then transfers: recent stored legs plus the new ones, so a leg stored in an earlier sync can still
 // meet its partner.
-rows=applyTransferPairs(rows,findTransferPairs(rows.filter(t=>!isStored(t)||t.date>=windowKey),updatedAccountMap),isStored);
+// The fetch reaches a day further back than windowKey, so its partners must too.
+const pairFrom=windowKey?addDaysKey(windowKey,-2):'';
+rows=applyTransferPairs(rows,findTransferPairs(rows.filter(t=>!isStored(t)||t.date>=pairFrom),updatedAccountMap),isStored);
 // Drop a new row the bank sent twice under two ids. Hidden legs can share a fingerprint, so skip them.
 const seen=new Set(rows.filter(t=>isStored(t)&&returnedIds.has(t.id)&&!t.hiddenTransfer).map(txFingerprint));
 rows=rows.filter(t=>{if(isStored(t)||t.hiddenTransfer)return true;const k=txFingerprint(t);if(seen.has(k))return false;seen.add(k);return true;});
