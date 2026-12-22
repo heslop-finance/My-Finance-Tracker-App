@@ -1,4 +1,4 @@
-import{useState,useMemo,useRef,useEffect,useLayoutEffect,useCallback}from"react";
+import{Fragment,useState,useMemo,useRef,useEffect,useLayoutEffect,useCallback}from"react";
 
 // ── CONSTANTS ──────────────────────────────────────────────────
 const C={
@@ -2418,8 +2418,21 @@ const linked=new Set([...assets,...liabilities].map(x=>x.akahuAccountId).filter(
 return(balances||[]).filter(b=>b.balance!=null&&!linked.has(b.id)&&!NOT_BANK_TYPES.has((b.type||'').toUpperCase())&&!['balance_only','loan'].includes((accountMap[b.id]||{}).treat));
 }
 const sumBalances=list=>Math.round(list.reduce((s,b)=>s+(Number(b.balance)||0),0)*100)/100;
+// An account Akahu can no longer update: inactive, or its balance hadn't refreshed for 7 days when the app
+// last synced. Returns the message, or null. Missing details mean no warning.
+function staleMessage(b,lastSynced){
+if(!b)return null;
+const at=b.refreshed?new Date(b.refreshed):null;const known=!!at&&!isNaN(at);
+const asOf=lastSynced&&!isNaN(new Date(lastSynced))?new Date(lastSynced):new Date();
+if((b.status||'').toUpperCase()!=='INACTIVE'&&!(known&&(asOf-at)/DAY_MS>=7))return null;
+return known?`${b.name} last updated ${at.getDate()} ${MON_SHORT[at.getMonth()]}${at.getFullYear()!==asOf.getFullYear()?` ${at.getFullYear()}`:''}.`:`${b.name} has stopped updating.`;
+}
+function StaleAccount({account,lastSynced}){
+const msg=staleMessage(account,lastSynced);if(!msg)return null;
+return<div data-testid="stale-account" style={{fontSize:10,color:C.amber,marginTop:3,lineHeight:1.4}}>{msg} <a href="https://my.akahu.nz/connections" target="_blank" rel="noopener noreferrer" style={{color:C.amber}}>Reconnect in Akahu</a></div>;
+}
 // ── NET WORTH ─────────────────────────────────────────────────
-function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,upcomingPayments=[],akahuAccountMap={},displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
+function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],lastSynced=null,syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,upcomingPayments=[],akahuAccountMap={},displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
 const[editMode,setEditMode]=useState(false);
 const[hoverSnap,setHoverSnap]=useState(null);
 const[showRetirement,setShowRetirement]=useState(false);
@@ -2700,10 +2713,13 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 <Mono color={C.green} size={16}>{fmt(totalAssets)}</Mono>
 <div style={{marginTop:8}}>
 {sortedAssets.map(a=>(
-<div key={a.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6}}>
+<Fragment key={a.id}>
+<div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6}}>
 <span style={{fontSize:11,color:C.t3}}>{a.label}</span>
 <span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:C.green}}>{fmtS(a.value)}</span>
 </div>
+{a.akahuAccountId&&<StaleAccount account={akahuBalances.find(b=>b.id===a.akahuAccountId)} lastSynced={lastSynced}/>}
+</Fragment>
 ))}
 {bankAccounts.length>0&&<div data-testid="bank-accounts">
 <div onClick={()=>setShowBankAccounts(v=>!v)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6,cursor:"pointer"}}>
@@ -2721,10 +2737,13 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 {sortedLiabilities.map(l=>{
 const glow=debtGlow(l.interestRate,debtThreshold);
 return(
-<div key={l.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6,borderRadius:6,padding:"3px 6px",margin:"3px -6px 0",...(glow?{boxShadow:glow.boxShadow,background:glow.background}:{})}}>
+<Fragment key={l.id}>
+<div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6,borderRadius:6,padding:"3px 6px",margin:"3px -6px 0",...(glow?{boxShadow:glow.boxShadow,background:glow.background}:{})}}>
 <span style={{fontSize:11,color:glow?C.red:C.t3,fontWeight:glow?600:400}}>{l.label}</span>
 <span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:C.red}}>{fmtS(l.value)}</span>
 </div>
+{l.akahuAccountId&&<StaleAccount account={akahuBalances.find(b=>b.id===l.akahuAccountId)} lastSynced={lastSynced}/>}
+</Fragment>
 );
 })}
 </div>
@@ -4661,6 +4680,7 @@ return <>
 <div style={{fontSize:11,color:C.t3,marginTop:2}}>
 {lastSynced?`Last synced: ${new Date(lastSynced).toLocaleString('en-NZ')}`:'Not yet synced'}
 </div>
+{akahuBalances.map(b=><StaleAccount key={b.id} account={b} lastSynced={lastSynced}/>)}
 </div>
 <div style={{display:"flex",alignItems:"center"}}>
 <button onClick={handleSync} disabled={syncing} style={{background:syncing?C.border:"rgba(110,231,183,.1)",border:`1px solid ${syncing?C.t5:C.green}`,borderRadius:8,padding:"7px 14px",color:syncing?C.t4:C.green,fontSize:12,fontWeight:700,cursor:syncing?"default":"pointer"}}>
@@ -4802,7 +4822,7 @@ return(
 </>}
 
 {view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} freedomPlan={freedomPlan} assets={assets} liabilities={liabilities}/>}
-{view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} upcomingPayments={upcomingPayments} akahuAccountMap={akahuAccountMap} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
+{view==="networth"&&<NetWorthWidget lastSynced={lastSynced} assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} upcomingPayments={upcomingPayments} akahuAccountMap={akahuAccountMap} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
 {view==="goals"&&<GoalsWidget entries={entries} displayPeriod={displayPeriod} goals={goals} setGoals={setGoals} akahuBalances={akahuBalances}/>}
 
 </div>
