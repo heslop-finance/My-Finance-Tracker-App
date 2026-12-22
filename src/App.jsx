@@ -3508,6 +3508,95 @@ rows=rows.filter(t=>{if(isStored(t)||t.hiddenTransfer)return true;const k=txFing
 return{transactions:rows,added:rows.filter(t=>!isStored(t)&&!t.hiddenTransfer)};
 }
 
+// ── CHECK AGAINST BANK ──
+// Compare what the bank has from startKey with what's stored. Changes nothing. items must be a complete
+// reply starting a few days before startKey, so rows near the edge can still find their match.
+const MATCH_DAYS=3;
+function compareWithBank(stored,items,{startKey,updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds=[]}){
+const deleted=new Set(deletedIds);
+const bank=items.map(({migratedFrom,...t})=>({...t,date:localDateFromTimestamp(t.timestamp||t.date)||t.date,migratedFrom})).map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
+const storedById=new Map(stored.map(t=>[t.id,t]));const matchedStored=new Set(),matchedBank=new Set();
+bank.forEach(b=>{const s=storedById.get(b.id)||storedById.get(b.migratedFrom);if(s){matchedStored.add(s.id);matchedBank.add(b.id);}});
+// What's left, one-to-one on account, amount and nearby date, closest first: the same row under a new id.
+const cands=[];
+bank.filter(b=>!matchedBank.has(b.id)).forEach(b=>stored.forEach(s=>{
+if(matchedStored.has(s.id)||s.account!==b.account||Math.round(s.amount*100)!==Math.round(b.amount*100))return;
+if(Math.abs(daysBetween(parseDt(s.date),parseDt(b.date)))>MATCH_DAYS)return;
+cands.push({b,s,gap:Math.abs(txWhen(b)-txWhen(s))});
+}));
+cands.sort((x,y)=>x.gap-y.gap).forEach(({b,s})=>{if(matchedBank.has(b.id)||matchedStored.has(s.id))return;matchedBank.add(b.id);matchedStored.add(s.id);});
+// Not reported: transfers between your own accounts, and home loan repayments.
+const own=new Set(Object.keys(findTransferPairs(bank,updatedAccountMap).partner));
+matchSinkingLoanPairs(bank).forEach(l=>{own.add(l.payoutId);own.add(l.repaymentId);});
+const prints=new Set(bank.filter(b=>matchedBank.has(b.id)).map(txFingerprint));
+const missing=bank.filter(b=>!matchedBank.has(b.id)&&b.date>=startKey&&!own.has(b.id)&&!b.isDebtRepayment).map(({migratedFrom,...row})=>({row,label:deleted.has(row.id)?'you deleted this':prints.has(txFingerprint(row))?'same as one you have':null}));
+// A payment and its reversal (a bounced payment, a refund) add up to nothing.
+missing.forEach((x,i)=>{if(x.label)return;const y=missing.find((o,j)=>j>i&&!o.label&&o.row.account===x.row.account&&Math.round(o.row.amount*100)===-Math.round(x.row.amount*100)&&Math.abs(daysBetween(parseDt(o.row.date),parseDt(x.row.date)))<=MATCH_DAYS);if(y)x.label=y.label='cancels out';});
+const accounts=new Set(bank.map(b=>b.account));
+const extra=stored.filter(s=>!matchedStored.has(s.id)&&s.date>=startKey&&accounts.has(s.account)&&!s.hiddenTransfer&&!s.isDebtRepayment&&!s.isSavingsDeposit&&!s.isSinkingFundDeposit);
+const byDate=(a,b)=>(b.row||b).date.localeCompare((a.row||a).date);
+return{missing:missing.sort(byDate),extra:extra.sort(byDate)};
+}
+function BankCheck({onCheck,onAdd,onDelete,ignored,setIgnored,accountMap}){
+const[open,setOpen]=useState(false);
+const[start,setStart]=useState(()=>dateKey(addMonthsD(parseDt(todayStr),-6)));
+const[busy,setBusy]=useState(false);
+const[error,setError]=useState(null);
+const[result,setResult]=useState(null);
+const[ticked,setTicked]=useState({});
+const[showIgnored,setShowIgnored]=useState(false);
+const run=async()=>{
+if(!start)return;setBusy(true);setError(null);setResult(null);
+try{const r=await onCheck(start);if(r){setResult(r);setTicked(Object.fromEntries(r.missing.filter(x=>!x.label).map(x=>[x.row.id,true])));}}
+catch(err){setError(err.full||`Check failed: ${err instanceof SyncReplyError?err.message.replace(/\.$/,''):'something went wrong'}. Nothing was changed.`);}
+finally{setBusy(false);}
+};
+const ign=new Set(ignored);
+const missing=result?result.missing.filter(x=>showIgnored||!ign.has(x.row.id)):[];
+const ignoredCount=result?result.missing.filter(x=>ign.has(x.row.id)).length:0;
+const chosen=missing.filter(x=>ticked[x.row.id]&&!ign.has(x.row.id)).map(x=>x.row);
+const total=chosen.reduce((s,t)=>s+Math.abs(t.amount),0);
+const small={background:'none',border:'none',color:C.t4,fontSize:11,cursor:'pointer',padding:'4px 0 4px 8px'};
+const line=t=>(<div style={{flex:1,minWidth:0}}><div style={{fontSize:12,color:C.t1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{t.merchant||t.description}</div><div style={{fontSize:10,color:C.t4}}>{t.date} · {accountMap[t.account]?.name||'Unknown'} · {t.ledgerlyCategory}</div></div>);
+const amount=t=><Mono color={t.amount>=0?C.green:C.red} size={12}>{t.amount>=0?'+':'−'}{fmt(t.amount)}</Mono>;
+return(
+<div style={{marginBottom:12}}>
+<button onClick={()=>setOpen(v=>!v)} className={`rb ${open?'on':''}`} aria-expanded={open}>Check against bank</button>
+{open&&<div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:'12px 14px',marginTop:8}}>
+<div style={{fontSize:11,color:C.t3,lineHeight:1.5,marginBottom:8}}>Compares every connected account with what's in the app. Nothing changes until you choose.</div>
+<div style={{display:'flex',gap:8,alignItems:'flex-end'}}>
+<div style={{flex:1}}><label style={{fontSize:10,color:C.t3,display:'block',marginBottom:4}}>From</label><input className="fi" type="date" value={start} max={todayStr} onChange={e=>setStart(e.target.value)} style={{padding:'7px 10px'}}/></div>
+<button onClick={run} disabled={busy||!start} className="rb on" style={{padding:'9px 14px',fontSize:12}}>{busy?'Checking...':'Check'}</button>
+</div>
+{error&&<div style={{background:'rgba(251,191,36,.08)',border:'1px solid rgba(251,191,36,.3)',borderRadius:8,padding:'8px 12px',marginTop:10,fontSize:12,color:C.amber}}>{error}</div>}
+{result&&<>
+<div data-testid="bank-missing" style={{marginTop:14}}>
+<div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>In the bank, not in the app ({missing.length})</div>
+{!missing.length&&<div style={{fontSize:11,color:C.t5}}>Nothing missing.</div>}
+{missing.map(({row,label})=>{const off=ign.has(row.id);return(
+<div key={row.id} style={{display:'flex',alignItems:'center',gap:8,padding:'7px 0',borderTop:`1px solid ${C.border}`,opacity:off?.5:1}}>
+<input type="checkbox" aria-label={`Add ${row.merchant||row.description}`} disabled={off} checked={!off&&!!ticked[row.id]} onChange={e=>{const v=e.target.checked;setTicked(k=>({...k,[row.id]:v}));}}/>
+{line(row)}{label&&<span style={{fontSize:9,color:C.amber,whiteSpace:'nowrap'}}>{label}</span>}{amount(row)}
+<button onClick={()=>setIgnored(p=>off?p.filter(x=>x!==row.id):[...p,row.id])} style={small}>{off?'Undo':'Ignore'}</button>
+</div>);})}
+{ignoredCount>0&&<button onClick={()=>setShowIgnored(v=>!v)} style={{...small,paddingLeft:0}}>{showIgnored?'Hide':'Show'} {ignoredCount} ignored</button>}
+{chosen.length>0&&<div style={{marginTop:8}}><button onClick={()=>{if(!window.confirm(`Add ${chosen.length} transaction${chosen.length===1?'':'s'} (${fmt(total)})?`))return;onAdd(chosen);const ids=new Set(chosen.map(t=>t.id));setResult(r=>({...r,missing:r.missing.filter(x=>!ids.has(x.row.id))}));}} className="rb on" style={{padding:'9px 14px',fontSize:12}}>Add {chosen.length} selected · {fmt(total)}</button></div>}
+</div>
+<div data-testid="bank-extra" style={{marginTop:14}}>
+<div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:4}}>In the app, not in the bank ({result.extra.length})</div>
+<div style={{fontSize:10,color:C.t5}}>{result.extra.length?'Possible duplicates.':'Nothing extra.'}</div>
+{result.extra.map(t=>(
+<div key={t.id} style={{display:'flex',alignItems:'center',gap:8,padding:'7px 0',borderTop:`1px solid ${C.border}`}}>
+{line(t)}{amount(t)}
+<button onClick={()=>{if(!window.confirm('Delete this transaction? This only removes it from Ledgerly — it won\'t affect your bank account.'))return;onDelete(t.id);setResult(r=>({...r,extra:r.extra.filter(x=>x.id!==t.id)}));}} style={{...small,color:C.red}}>Delete</button>
+</div>))}
+</div>
+</>}
+</div>}
+</div>
+);
+}
+
 // ── MONTHLY REVIEW ─────────────────────────────────────────────
 const RATE_DEFS=[{k:'savingsRate',l:'Savings Rate',c:"#06b6d4"},{k:'freedomRate',l:'Freedom Rate',c:"#a78bfa"},{k:'homeEquityRate',l:'Home Equity',c:"#f1f5f9"},{k:'expenseRatio',l:'Expense Ratio',c:"#fbbf24"}];
 const fmtPct=v=>v==null?'—':`${fmtN(v)}%`;
@@ -3787,6 +3876,7 @@ const[allTransactions,setSyncedTransactions]=useState(()=>AKAHU_ENABLED?loadLS('
 const syncedTransactions=useMemo(()=>allTransactions.filter(t=>!t.hiddenTransfer),[allTransactions]);
 const allTransactionsRef=useRef(allTransactions);allTransactionsRef.current=allTransactions;
 const[deletedTxIds,setDeletedTxIds]=useState(()=>loadLS('ft_deletedTxIds',[])); // never re-added by a sync
+const[bankCheckIgnored,setBankCheckIgnored]=useState(()=>loadLS('ft_bankCheckIgnored',[]));
 const deleteTransaction=id=>{setDeletedTxIds(prev=>prev.includes(id)?prev:[...prev,id]);setSyncedTransactions(prev=>prev.filter(x=>x.id!==id));};
 const[lastSynced,setLastSynced]=useState(()=>loadLS('ft_lastSynced',null));
 const[akahuBalances,setAkahuBalances]=useState(()=>AKAHU_ENABLED?loadLS('ft_akahuBalances',[]):[]);
@@ -3877,6 +3967,7 @@ useEffect(()=>{localStorage.setItem('ft_displayPeriod',JSON.stringify(displayPer
 // With Akahu off these two start empty, so saving them would wipe the stored bank data.
 useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_transactions',JSON.stringify(allTransactions));},[allTransactions]);
 useEffect(()=>{localStorage.setItem('ft_deletedTxIds',JSON.stringify(deletedTxIds));},[deletedTxIds]);
+useEffect(()=>{localStorage.setItem('ft_bankCheckIgnored',JSON.stringify(bankCheckIgnored));},[bankCheckIgnored]);
 useEffect(()=>{localStorage.setItem('ft_lastSynced',JSON.stringify(lastSynced));},[lastSynced]);
 useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_akahuBalances',JSON.stringify(akahuBalances));},[akahuBalances]);
 useEffect(()=>{localStorage.setItem('ft_akahuAccountMap',JSON.stringify(akahuAccountMap));},[akahuAccountMap]);
@@ -3989,32 +4080,54 @@ localStorage.setItem('ft_migration_kiwisaverflag','1');
 setAssets(prev=>prev.map(a=>a.isKiwiSaver===undefined&&/kiwi\s*saver/i.test(a.label||'')?{...a,isKiwiSaver:true}:a));
 },[]);
 
+// Fetch transactions (from startKey, or everything) and balances, checked. Returns null when the key was
+// refused and the form is showing. Throws a SyncReplyError with a reason that can be shown.
+async function fetchBank(startKey){
+const apiKey=localStorage.getItem(API_KEY_LS);
+if(!apiKey){setKeyPrompt('missing');return null;}
+if(!/^[\x20-\x7e]+$/.test(apiKey)){setKeyPrompt('wrong');return null;} // can't be sent as a header
+const[txRes,balRes]=await Promise.all([
+fetch(`/.netlify/functions/akahu-transactions${startKey?`?start=${startKey}`:''}`,{headers:{'x-ledgerly-key':apiKey}}),
+fetch('/.netlify/functions/akahu-balances',{headers:{'x-ledgerly-key':apiKey}}),
+]).catch(()=>{throw new SyncReplyError("couldn't reach the server");});
+if(txRes.status===401||balRes.status===401){setKeyPrompt('wrong');return null;}
+if(txRes.status===429||balRes.status===429){
+const nextAvailable=lastSynced?new Date(new Date(lastSynced).getTime()+60*60*1000):null;
+const timeStr=nextAvailable?nextAvailable.toLocaleTimeString('en-NZ',{hour:'2-digit',minute:'2-digit'}):'soon';
+const err=new SyncReplyError('rate limited');err.full=`Rate limited — next sync available at ${timeStr}`;throw err;
+}
+const txData=await readSyncReply(txRes,'transactions');
+const balData=await readSyncReply(balRes,'balances');
+if(balData.items.length===0)throw new SyncReplyError('no account balances came back');
+return{txData,balData};
+}
+const syncErrorText=err=>err.full||`Sync failed: ${err instanceof SyncReplyError?err.message.replace(/\.$/,''):'something went wrong'}. Nothing was changed.`;
+// Check against bank: fetch from a date and compare. Nothing is stored here.
+async function checkAgainstBank(startKey){
+const bank=await fetchBank(addDaysKey(startKey,-MATCH_DAYS-1));if(!bank)return null;
+const accMap=migratedIdMap(bank.balData.items),txMap=migratedIdMap(bank.txData.items);
+const liabilitiesNow=liabilities.map(l=>remapAccountLinks(l,accMap));
+const updatedAccountMap=buildUpdatedAccountMap(remapAccountKeys(akahuAccountMap,accMap),bank.balData.items,liabilitiesNow,remapAccountKeys(accountSettings,accMap));
+const liabilityAccountIds=new Set(liabilitiesNow.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
+return compareWithBank(remapTxRows(allTransactionsRef.current,{},accMap),bank.txData.items,{startKey,updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds:deletedTxIds.map(id=>txMap[id]||id)});
+}
+// Rows chosen from the check. They keep the bank's id, so a sync can't add them twice, and don't mark bills as paid.
+function addCheckedRows(rows){
+const ids=new Set(rows.map(t=>t.id));
+setDeletedTxIds(prev=>prev.filter(id=>!ids.has(id)));
+setSyncedTransactions(prev=>{const have=new Set(prev.map(t=>t.id));return[...prev,...rows.filter(t=>!have.has(t.id))];});
+}
 async function handleSync(){
 if(!AKAHU_ENABLED)return;
-const apiKey=localStorage.getItem(API_KEY_LS);
-if(!apiKey){setKeyPrompt('missing');return;}
-if(!/^[\x20-\x7e]+$/.test(apiKey)){setKeyPrompt('wrong');return;} // can't be sent as a header
+if(!localStorage.getItem(API_KEY_LS)){setKeyPrompt('missing');return;}
 setSyncing(true);
 const syncStart=Date.now();
 try{
 const mostRecent=allTransactions.length?allTransactions.reduce((latest,t)=>t.date>latest?t.date:latest,'2000-01-01'):null;
 // One day more than is reconciled, so the first reconciled day is always complete.
-const startParam=mostRecent?`?start=${addDaysKey(mostRecent,-LOOKBACK_DAYS-1)}`:'';
-const[txRes,balRes]=await Promise.all([
-fetch(`/.netlify/functions/akahu-transactions${startParam}`,{headers:{'x-ledgerly-key':apiKey}}),
-fetch('/.netlify/functions/akahu-balances',{headers:{'x-ledgerly-key':apiKey}}),
-]).catch(()=>{throw new SyncReplyError("couldn't reach the server");});
-if(txRes.status===401||balRes.status===401){setKeyPrompt('wrong');return;}
-if(txRes.status===429||balRes.status===429){
-const nextAvailable=lastSynced?new Date(new Date(lastSynced).getTime()+60*60*1000):null;
-const timeStr=nextAvailable?nextAvailable.toLocaleTimeString('en-NZ',{hour:'2-digit',minute:'2-digit'}):'soon';
-setSyncError(`Rate limited — next sync available at ${timeStr}`);
-return;
-}
-// Read and check both replies before changing any state: a sync applies in full or not at all.
-const txData=await readSyncReply(txRes,'transactions');
-const balData=await readSyncReply(balRes,'balances');
-if(balData.items.length===0)throw new SyncReplyError('no account balances came back');
+const bank=await fetchBank(mostRecent?addDaysKey(mostRecent,-LOOKBACK_DAYS-1):null);
+if(!bank)return;
+const{txData,balData}=bank; // both checked before any state changes: a sync applies in full or not at all
 // Ids that changed when a bank moved to official open banking: move everything stored to the new ones first.
 const accMap=migratedIdMap(balData.items),txMap=migratedIdMap(txData.items);const relink=o=>remapAccountLinks(o,accMap);
 const settingsNow=remapAccountKeys(accountSettings,accMap),liabilitiesNow=liabilities.map(relink),deletedNow=deletedTxIds.map(id=>txMap[id]||id);
@@ -4022,7 +4135,7 @@ const updatedAccountMap=buildUpdatedAccountMap(remapAccountKeys(akahuAccountMap,
 const liabilityAccountIds=new Set(liabilitiesNow.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
 const synced=applySync(remapTxRows(allTransactionsRef.current,txMap,accMap),txData.items,{updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds:deletedNow});
 if(Object.keys(accMap).length)setAccountSettings(prev=>remapAccountKeys(prev,accMap));
-if(Object.keys(txMap).length)setDeletedTxIds(prev=>[...new Set(prev.map(id=>txMap[id]||id))]);
+if(Object.keys(txMap).length){const moveIds=prev=>[...new Set(prev.map(id=>txMap[id]||id))];setDeletedTxIds(moveIds);setBankCheckIgnored(moveIds);}
 setAkahuBalances(balData.items);
 setAkahuAccountMap(updatedAccountMap);
 setGoals(prev=>prev.map(relink).map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.items||[]).find(a=>a.id===g.akahuAccountId);if(!bal||bal.balance==null)return g;return{...g,saved:Math.max(0,bal.balance)};}));
@@ -4037,7 +4150,7 @@ setSyncError(null);
 localStorage.setItem('ft_init','true');
 }catch(err){
 console.error('Sync failed:',err);
-setSyncError(`Sync failed: ${err instanceof SyncReplyError?err.message.replace(/\.$/,''):'something went wrong'}. Nothing was changed.`);
+setSyncError(syncErrorText(err));
 }finally{
 const elapsed=Date.now()-syncStart;
 if(elapsed<600)await new Promise(res=>setTimeout(res,600-elapsed));
@@ -4449,6 +4562,7 @@ return <>
 ⏱ {syncError}
 </div>
 )}
+<BankCheck onCheck={checkAgainstBank} onAdd={addCheckedRows} onDelete={deleteTransaction} ignored={bankCheckIgnored} setIgnored={setBankCheckIgnored} accountMap={akahuAccountMap}/>
 {syncedTransactions.length===0?(
 <div style={{fontSize:12,color:C.t4,fontStyle:"italic",marginTop:8}}>Press sync to fetch your bank transactions</div>
 ):(
