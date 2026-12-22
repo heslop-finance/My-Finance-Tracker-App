@@ -1522,7 +1522,7 @@ setEditingId(null);setEditDraft(null);
 }
 function importEntry(e){
 const next=nextDueFromEntry(e);if(!next)return;
-setPayments(prev=>[...prev,{id:Date.now(),name:e.label,amount:Math.round(periodAmt(e,30)*100)/100,dueDate:next,recur:e.recur,entryId:e.id,saved:0,akahuAccountId:''}]);
+setPayments(prev=>[...prev,{id:Date.now(),name:e.label,amount:Number(e.recur==='Variable'?varRecent(e):e.amount)||0,dueDate:next,recur:e.recur==='Variable'?'Monthly':e.recur,entryId:e.id,saved:0,akahuAccountId:''}]);
 }
 return(
 <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:20,marginBottom:16}}>
@@ -1538,7 +1538,7 @@ return(
 <div style={{fontSize:12,fontWeight:700,color:C.t2,marginBottom:10}}>Import from recurring entries</div>
 {importable.map(e=>(
 <div key={e.id} style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
-<div><div style={{fontSize:13,color:C.t1}}>{e.label}</div><div style={{fontSize:11,color:C.t4}}>{e.recur} · {fmt(periodAmt(e,30))}/mo · next {nextDueFromEntry(e)}</div></div>
+<div><div style={{fontSize:13,color:C.t1}}>{e.label}</div><div style={{fontSize:11,color:C.t4}}>{fmt(e.recur==='Variable'?varRecent(e):e.amount)} {e.recur.toLowerCase()} · next {nextDueFromEntry(e)}</div></div>
 <button onClick={()=>importEntry(e)} className="rb">Import</button>
 </div>
 ))}
