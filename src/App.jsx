@@ -1827,12 +1827,12 @@ const nominal=(1+realReturn)*(1+infl)-1;
 const last=sched[sched.length-1];const payoff=last&&last.balance<=0?last.date:null;const freed=last?last.repayment+extra:st.repayment+extra;
 let inv=0,prev=today;
 for(let k=0;k<20000;k++){const d=addPayPeriods(st.nextPaymentDate,st.freq,k);if(d>H)break;
-inv*=1+nominal*daysBetween(prev,d)/365;prev=d;
+inv*=Math.pow(1+nominal,daysBetween(prev,d)/365);prev=d;
 const paidOff=payoff&&d>payoff;
 // the final payment only clears what's owed; the rest of that payment is invested
 const leftover=payoff&&d.getTime()===payoff.getTime()?Math.max(0,last.repayment+extra-last.payment):0;
 inv+=(investExtra?extraPP:0)+(paidOff?freed:0)+leftover;}
-inv*=1+nominal*Math.max(0,daysBetween(prev,H))/365;
+inv*=Math.pow(1+nominal,Math.max(0,daysBetween(prev,H))/365);
 const mort=balanceAtDate(sched,st.balance,H)+others;
 return{inv:inv/defl,mort:mort/defl,net:(inv-mort)/defl,payoff};
 };
@@ -1840,8 +1840,10 @@ const r=plan.r;
 const A=simulate(extraPP,false,r),B=simulate(0,true,r);
 // break-even: the real return at which both options end level
 let lo=-0.05,hi=0.2;for(let it=0;it<60;it++){const mid=(lo+hi)/2;const d=simulate(extraPP,false,mid).net-simulate(0,true,mid).net;if(d>0)lo=mid;else hi=mid;}
-const realMortgage=(1+st.currentRate/100)/(1+infl)-1;
-return{A,B,diff:A.net-B.net,breakEven:(lo+hi)/2,realMortgage,rate:st.currentRate,r,years,offset:st.offsetBalance};
+// the rate is charged every payment, so its true yearly cost is a little higher
+const effectiveRate=Math.pow(1+st.currentRate/100/ppy,ppy)-1;
+const realMortgage=(1+effectiveRate)/(1+infl)-1;
+return{A,B,diff:A.net-B.net,breakEven:(lo+hi)/2,realMortgage,rate:st.currentRate,effectiveRate,r,years,offset:st.offsetBalance};
 },[portionStates,pid,inp.extra,horizonYear,plan,thisYear]);
 const lbl={fontSize:10,color:C.t3,display:'block',marginBottom:4};
 return(
@@ -1866,7 +1868,7 @@ return(
 {[r.a,r.b].map((v,i)=><td key={i} style={{padding:'5px 4px',textAlign:'right',fontFamily:F.mono,color:r.bold?C.t1:C.t2,fontWeight:r.bold?700:400}}>{v<0?'−':''}{fmtS(Math.abs(v))}</td>)}</tr>))}</tbody>
 </table>
 <div style={{fontSize:12,color:C.t1,marginTop:8}}>{Math.abs(res.diff)<1?'Both end level.':`${res.diff>0?'Paying the mortgage':'Investing'} ends ${fmtS(Math.abs(res.diff))} ahead.`}{res.A.payoff&&<span style={{color:C.t4}}> · Loan paid off {MON_SHORT[res.A.payoff.getMonth()]} {res.A.payoff.getFullYear()} with the extra.</span>}</div>
-<div style={{fontSize:11,color:C.t3,marginTop:6,lineHeight:1.5}}>Break-even return: <strong style={{color:C.t1}}>{(res.breakEven*100).toFixed(2)}%</strong> real ({res.rate}% mortgage rate is {(res.realMortgage*100).toFixed(2)}% after inflation).{res.offset>0&&Math.abs(res.breakEven-res.realMortgage)>0.0005&&<span style={{color:C.t4}}> Lower because your {fmtS(res.offset)} offset already makes the last {fmtS(res.offset)} of the loan interest-free.</span>}</div>
+<div style={{fontSize:11,color:C.t3,marginTop:6,lineHeight:1.5}}>Break-even return: <strong style={{color:C.t1}}>{(res.breakEven*100).toFixed(2)}%</strong> real ({res.rate}% mortgage rate is {(res.effectiveRate*100).toFixed(2)}% a year once charged each payment, {(res.realMortgage*100).toFixed(2)}% after inflation).{res.offset>0&&Math.abs(res.breakEven-res.realMortgage)>0.0005&&<span style={{color:C.t4}}> Lower because your {fmtS(res.offset)} offset already makes the last {fmtS(res.offset)} of the loan interest-free.</span>}</div>
 <div style={{fontSize:11,color:C.t2,marginTop:4,lineHeight:1.5}}>Paying the mortgage is a guaranteed {(res.realMortgage*100).toFixed(2)}% return; investing is expected to return {(res.r*100).toFixed(2)}% with market risk.</div>
 <div style={{fontSize:10,color:C.t5,marginTop:6,lineHeight:1.5}}>Real returns, after inflation. Investing uses your Freedom date assumptions (after fees and tax). Once a loan is paid off, its repayment is invested in both options.</div>
 </>}
