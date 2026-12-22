@@ -3394,11 +3394,10 @@ txns.forEach((b,bi)=>{
 if(ai===bi||paired.has(b.id)||isLinkedLeg(b)||isPairedTransfer(b))return;
 if(a.account===b.account)return;
 if(!canBeTransferLeg(b))return;
-const absAmountMatch=Math.abs(a.amount)===Math.abs(b.amount);
-const oppositeSign=(a.amount>0&&b.amount<0)||(a.amount<0&&b.amount>0);
+if(!(a.amount===-b.amount&&a.amount!==0))return;
 const bothOwnAccounts=updatedAccountMap[a.account]&&updatedAccountMap[b.account];
 const timeDiff=Math.abs(new Date(a.timestamp||a.date)-new Date(b.timestamp||b.date));
-if(absAmountMatch&&oppositeSign&&bothOwnAccounts&&timeDiff<=5*60*1000&&timeDiff<bestDiff){best=b;bestDiff=timeDiff;}
+if(bothOwnAccounts&&timeDiff<=5*60*1000&&timeDiff<bestDiff){best=b;bestDiff=timeDiff;}
 });
 if(!best)return;
 paired.add(a.id);paired.add(best.id);partner[a.id]=best;partner[best.id]=a;
@@ -3412,10 +3411,11 @@ return{hideIds,funded,partner};
 }
 // Mark paired legs. isStored: rows already in the app; a stored leg with meaning of its own stays visible.
 function applyTransferPairs(txns,{hideIds,funded,partner},isStored=()=>false){
+const hides=t=>hideIds.has(t.id)&&!(isStored(t)&&isSpecialLeg(t));
 return txns.map(t=>{
-const other=partner[t.id];if(!other)return t;
+const other=partner[t.id];if(!other||!(hides(t)||hides(other)))return t; // nothing to hide: not a transfer
 const next={...t,transferPartnerId:other.id};
-if(hideIds.has(t.id)&&!(isStored(t)&&isSpecialLeg(t))){next.hiddenTransfer=true;next.transferAccount=other.account;}
+if(hides(t)){next.hiddenTransfer=true;next.transferAccount=other.account;}
 if(funded[t.id]&&!(isStored(t)&&t.fundedFromTreat))next.fundedFromTreat=funded[t.id];
 return next;
 });
