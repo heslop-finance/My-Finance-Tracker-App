@@ -124,6 +124,26 @@ days.forEach(d=>{if(occursOn(e,d))total+=Number(e.amount)||0;});
 });
 return total;
 }
+// Salary and Rental Income budgeted to arrive by the end of the period but not in the bank yet. Each due
+// date is matched to one payment of the same kind, nearest amount then nearest day; the previous period is
+// matched too, so a late payment from then isn't taken for this one.
+function incomeStillDue(entries,transactions,range){
+const from=new Date(range.start);from.setDate(from.getDate()-14);const out=[];
+['Salary','Rental Income'].forEach(cat=>{
+const due=[];
+entries.filter(e=>e.type==='income'&&e.category===cat&&Number(e.amount)>0&&e.recur!=='Variable').forEach(e=>datesInRange(from,range.fullEnd).forEach(d=>{if(occursOn(e,d))due.push({date:d,amount:Number(e.amount),near:e.recur==='Weekly'?3:7});}));
+if(!due.length)return;
+const a=addDaysKey(dateKey(from),-7);
+const paid=transactions.filter(t=>t.ledgerlyType==='income'&&t.ledgerlyCategory===cat&&t.date>=a&&t.date<=todayStr);
+const pairs=[];
+due.forEach((d,i)=>paid.forEach((t,j)=>{const gap=Math.abs(daysBetween(d.date,parseDt(t.date))),diff=Math.abs(Math.abs(t.amount)-d.amount)/d.amount;if(gap<=d.near&&(cat==='Salary'||diff<=0.25))pairs.push({i,j,gap,diff});}));
+const di=new Set(),pj=new Set();
+pairs.sort((x,y)=>x.diff-y.diff||x.gap-y.gap).forEach(({i,j})=>{if(di.has(i)||pj.has(j))return;di.add(i);pj.add(j);});
+const amount=due.filter((d,i)=>!di.has(i)&&d.date>=range.start).reduce((s,d)=>s+d.amount,0);
+if(amount>0)out.push({label:cat==='Salary'?'salary':'board',amount});
+});
+return out;
+}
 const isOutflowTx=t=>t.ledgerlyType==='expense'&&!(t.isSavingsDeposit&&!INVEST_CATS.has(t.ledgerlyCategory))&&!t.isSinkingFundDeposit&&!t.linkedPayoutId;
 // "Doesn't repeat": counts in its own period, but not in long-run averages, projections or FI figures.
 const isRepeating=t=>!t.oneOff;
@@ -4250,10 +4270,13 @@ const pace=useMemo(()=>{
 if(!actualsMode||actualsOffset!==0||!['weekly','fortnightly','monthly'].includes(displayPeriod))return null;
 const pr=projectPeriodSpend(syncedTransactions,displayPeriod,isTrueExpTx);
 if(!pr||!pr.periods)return null;
+// Same rows as Left over: spending, savings and investments.
+const all=projectPeriodSpend(syncedTransactions,displayPeriod,t=>isTrueExpTx(t)||(t.ledgerlyType==='expense'&&(t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))));
+const due=incomeStillDue(entries,syncedTransactions,pr.range);
 const spent=pr.spent,usual=pr.usual;
 const color=spent<=usual*1.05?C.green:spent<=usual*1.2?C.amber:C.red;
-return{day:pr.d,length:pr.length,spent,usual,restAvg:pr.restAvg,color,periods:pr.periods,projected:pr.projected,projectedLeftOver:actualIncome-pr.projected};
-},[actualsMode,actualsOffset,displayPeriod,periodRange,syncedTransactions,actualTrueExp,actualIncome]);
+return{day:pr.d,length:pr.length,spent,usual,restAvg:pr.restAvg,color,periods:pr.periods,projected:pr.projected,due,projectedLeftOver:actualIncome-actualExpenses-(all?all.restAvg:0)+due.reduce((s,d)=>s+d.amount,0)};
+},[actualsMode,actualsOffset,displayPeriod,periodRange,syncedTransactions,entries,actualExpenses,actualIncome]);
 // Monthly view with fortnightly pay: flag months with three paydays.
 const threePayMonth=useMemo(()=>{
 if(displayPeriod!=='monthly')return false;
@@ -4440,7 +4463,7 @@ labelColor={c.scenario?C.purple:C.t3}/>
 <span>Target: under 75%</span>
 </div>
 <div style={{fontSize:12,marginBottom:10,color:displayLeftOver<0?C.red:C.t2}}>Left over: <span style={{fontFamily:F.mono,fontWeight:600}}>{displayLeftOver<0?"−":""}{fmt(displayLeftOver)}</span> ({displayLeftOver<0?"−":""}{fmtN(Math.abs(displayLeftOverPct))}%)</div>
-{pace&&hasActualData&&<div style={{fontSize:11,marginTop:-6,marginBottom:10,color:pace.projectedLeftOver<0?C.red:C.t3}}>On track to finish with <span style={{fontFamily:F.mono,fontWeight:600}}>{pace.projectedLeftOver<0?"−":""}{fmt(pace.projectedLeftOver)}</span> <span style={{color:C.t5}}>(based on your last {pace.periods} {PWORD[displayPeriod]}{pace.periods===1?"":"s"})</span></div>}
+{pace&&hasActualData&&<div style={{fontSize:11,marginTop:-6,marginBottom:10,color:pace.projectedLeftOver<0?C.red:C.t3}}>On track to finish with <span style={{fontFamily:F.mono,fontWeight:600}}>{pace.projectedLeftOver<0?"−":""}{fmt(pace.projectedLeftOver)}</span> <span style={{color:C.t5}}>(based on your last {pace.periods} {PWORD[displayPeriod]}{pace.periods===1?"":"s"}{pace.due.length>0?`, includes ${pace.due.map(d=>`${fmt(d.amount)} ${d.label}`).join(' and ')} still due`:''})</span></div>}
 <div style={{display:"flex",gap:12,fontSize:11,flexWrap:"wrap"}}>
 <div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:displayStatusColor}}/><span style={{color:C.t3}}>Expenses ({fmt(displayRatioExpAmt)})</span></div>
 {displaySavingsRatio>0&&<div style={{display:"flex",alignItems:"center",gap:5}}><span style={{display:"inline-block",width:10,height:10,borderRadius:2,background:"rgba(6,182,212,.6)"}}/><span style={{color:C.t3}}>Savings ({fmt(displayRatioSavAmt)})</span></div>}
