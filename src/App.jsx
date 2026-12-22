@@ -3897,12 +3897,9 @@ const mortgageMonthly=states.reduce((s,{st})=>s+st.repayment*PAY_FREQS[st.freq].
 const nonSalaryAnnual=hasTx?(txWindowAnnual(transactions,t=>isIncomeTx(t)&&t.ledgerlyCategory!=='Salary',365)?.annual||0):entries.filter(e=>e.type==='income'&&e.category!=='Salary'&&e.recur!=='One-off').reduce((s,e)=>s+periodAmt(e,365),0);
 const spendMonthly=plan.spending.annual/12;
 const shortfall=spendMonthly+mortgageMonthly-nonSalaryAnnual/12;
-// per-fortnight base: last 3 full calendar months of transactions, else budget entries
-let base;
-if(hasTx){const from=monthRange(today.getFullYear(),today.getMonth()-3).start,to=monthRange(today.getFullYear(),today.getMonth()-1).fullEnd;
-const earliest=parseDt(transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date));const s0=earliest>from?earliest:from;const days=Math.max(1,daysBetween(s0,to)+1);
-const rr=ratesForRange({start:s0,end:to},{transactions});const f=14/days;
-base={income:rr.income*f,trueExp:rr.trueExpenses*f,saved:(rr.savings+rr.investments)*f,src:`last ${days} days`};}
+// per-fortnight base: the last six full pay cycles, or the budget with fewer than three
+const recent=recentActuals(transactions);let base;
+if(recent)base={...recent,src:`last ${recent.cycles} pay cycles`};
 else{const pe=e=>periodAmt(e,14);const rec=entries.filter(e=>e.recur!=='One-off');base={income:rec.filter(e=>e.type==='income').reduce((s,e)=>s+pe(e),0),trueExp:rec.filter(e=>e.type==='expense'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+pe(e),0),saved:rec.filter(e=>e.type==='expense'&&SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+pe(e),0),src:'budget'};}
 const leftOver=base.income-base.trueExp-base.saved;
 const er=base.income>0?base.trueExp/base.income*100:null;
