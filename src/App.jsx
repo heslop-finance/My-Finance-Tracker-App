@@ -3909,6 +3909,12 @@ return migrated.filter(t=>!removeIds.has(t.id));
 });
 localStorage.setItem('ft_migration_debtrepay','true');
 },[]);
+// One-off: early rows took the UTC date. Use the local date of the bank's timestamp, as syncs do now.
+useEffect(()=>{
+if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_localdates'))return;
+localStorage.setItem('ft_migration_localdates','1');
+setSyncedTransactions(prev=>prev.map(t=>{const d=t.timestamp?localDateFromTimestamp(t.timestamp):null;return d&&d!==t.date?{...t,date:d}:t;}));
+},[]);
 // Diagnostic for the 3 Dec 2026 sinking-fund mortgage repayments (see console).
 useEffect(()=>{const rows=diagnoseLoanRepayments(syncedTransactions,akahuAccountMap,'2026-12-03');if(rows&&rows.length){console.groupCollapsed(`[diagnostic] 3 Dec 2026 loan repayments: ${rows.length}`);rows.forEach(r=>{console.log('repayment',r.repayment);console.log('payout',r.payout);console.log('old matcher:',r.reasons.join('; '));});console.groupEnd();}},[]);
 // One-off: pair sinking-fund payouts with the loan repayments they made.
