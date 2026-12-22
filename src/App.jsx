@@ -587,7 +587,7 @@ const principal=Number(p.principal)||0;if(principal<=0)return;
 const st=portionTodayState(p,loanCfg,transactions,akahuBalances);
 const share=p.shareOfAccount!=null?Number(p.shareOfAccount)||1:1;
 const periodDays=PAY_FREQS[st.freq].days||31;
-const events=(p.akahuAccountId?transactions.filter(t=>t.isDebtRepayment&&t.account===p.akahuAccountId&&t.date>=loanCfg.startDate):[]).map(t=>({date:parseDt(t.date),amount:Math.abs(t.amount)*share,est:false}));
+const events=(p.akahuAccountId?transactions.filter(t=>t.isDebtRepayment&&t.account===p.akahuAccountId&&t.date>=loanCfg.startDate):[]).map(t=>({date:parseDt(t.date),amount:Math.abs(t.amount)*share,est:false,oneOff:t.oneOff}));
 if(st.repayment>0){
 let k=0;while(k<20000&&addPayPeriods(st.nextPaymentDate,st.freq,-(k+1))>start)k++; // first payment on the cadence after the start
 const taken=new Set();
@@ -605,7 +605,7 @@ let rate=Number(p.annualRate)||0;st.rateChanges.forEach(rc=>{if(rc.date<e.date)r
 const days=Math.min(periodDays,Math.max(0,daysBetween(prev,e.date)));
 const interest=Math.min(e.amount,bal*rate/100/365*days);
 const paid=Math.min(bal,e.amount-interest);bal-=paid;prev=e.date;
-rows.push({date:dateKey(e.date),account:p.akahuAccountId||null,portionId:p.id,amount:e.amount,interest,principal:paid,est:e.est});
+rows.push({date:dateKey(e.date),account:p.akahuAccountId||null,portionId:p.id,amount:e.amount,interest,principal:paid,est:e.est,oneOff:e.oneOff});
 });
 if(p.akahuAccountId&&p.liveBalance!=null){
 const sum=est=>rows.filter(r=>r.est===est).reduce((a,r)=>a+r.principal,0);
@@ -3782,9 +3782,11 @@ const freedomYearNow=freedomPlan&&freedomPlan.ready?freedomPlan.freedomYear:null
 const earliest=transactions.length?transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date):null;
 const ctx={transactions,kiwisaverCfg,repaymentSplits,homeEquityEstimates:heEstimates};
 const hasData=r=>earliest&&dateKey(r.fullEnd)>=earliest;
-const rates=k=>{const r=monthRange(y,m+k);return hasData(r)?ratesForRange(r,ctx):null;};
+const rates=(k,c=ctx)=>{const r=monthRange(y,m+k);return hasData(r)?ratesForRange(r,c):null;};
 const cur=rates(0),prev=rates(-1);
-const six=[0,-1,-2,-3,-4,-5].map(rates).filter(Boolean);
+// the average leaves out rows marked "Doesn't repeat"; the single months keep them
+const usualCtx={...ctx,transactions:transactions.filter(isRepeating),repaymentSplits:repaymentSplits.filter(isRepeating)};
+const six=[0,-1,-2,-3,-4,-5].map(k=>rates(k,usualCtx)).filter(Boolean);
 const avg=key=>{const v=six.map(r=>r[key]).filter(x=>x!=null);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;};
 // categories most above their 3-month average
 const catTotals=(k,keep=()=>true)=>{const r=monthRange(y,m+k);if(!hasData(r))return null;const sk=dateKey(r.start),ek=dateKey(r.fullEnd);const map={};transactions.forEach(t=>{if(t.date>=sk&&t.date<=ek&&isTrueExpTx(t)&&keep(t)){const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);}});return map;};
