@@ -474,6 +474,12 @@ a=a*(1+p.r)+cA;k=k*(1+p.r)+cK;
 }
 return{reached:false,path};
 }
+// KiwiSaver at NZ Super age: contributions stop at the Freedom date or that age, whichever is first.
+function kiwisaverAtSuper(p,cK,freedomYears){
+let k=p.ks0;const N=Math.max(0,p.superAge-p.age0);
+for(let i=0;i<N;i++)k=k*(1+p.r)+(freedomYears==null||i<freedomYears?cK:0);
+return k;
+}
 // Coast FI: accessible balance today that, with no contributions at all, meets the requirement at targetAge.
 function coastFI(p,targetAge){
 if(!(targetAge>p.age0))return null;
@@ -511,9 +517,10 @@ const base={p,spending,endingCategories,contrib,ksAnnual,nominalPct,inflationPct
 if(!base.ready)return base;
 const result=freedomPath(p,contrib.annual,ksAnnual);
 const sens=freedomPath(p,contrib.annual+100*26,ksAnnual);
+const ksAtSuper=kiwisaverAtSuper(p,ksAnnual,result.reached?result.years:null);
 const needNow=fiRequirement({...p,age:age0,K:p.ks0,mortgage:mortgageAt(0)}).need;
 const thisYear=parseDt(todayStr).getFullYear();
-return{...base,result,sens,needNow,freedomYear:result.reached?thisYear+result.years:null,coast:coastFI(p,cfgNum(freedomMapCfg.targetAge,0))};
+return{...base,result,sens,needNow,ksAtSuper,freedomYear:result.reached?thisYear+result.years:null,coast:coastFI(p,cfgNum(freedomMapCfg.targetAge,0))};
 }
 
 // ── LOAN REPAYMENT HISTORY ──
@@ -2766,7 +2773,7 @@ const fiLbl={fontSize:10,color:C.t3,display:'block',marginBottom:4};
 const fiIn={padding:'6px 10px',fontSize:13};
 const res=plan.result;const sp=plan.spending;const P=plan.p;
 const atFreedom=res&&res.reached?res.req:null;
-const ksAt65=atFreedom?atFreedom.K65:(plan.ready?fiRequirement({...P,age:P.age0,K:P.ks0}).K65:0);
+const ksAt65=plan.ready?plan.ksAtSuper:0;
 const names=sp.billFunds||[];const billNote=names.length?`${names.length>1?`${names.slice(0,-1).join(', ')} and ${names[names.length-1]}`:names[0]} use${names.length>1?'':'s'} their yearly cost`.replace('uses their','uses its'):null;
 const post65=P.wr>0?Math.max(0,P.spend-P.nzSuper-P.other)/P.wr:0;
 const bridgeYears=res&&res.reached?Math.max(0,P.superAge-res.age):null;
@@ -2776,7 +2783,7 @@ const rows=[
 ...(P.customTarget>0?[{k:'Custom target',v:fmtS(P.customTarget),note:'Overrides the calculated requirement'}]:[]),
 {k:atFreedom?'Accessible needed at Freedom date':'Accessible needed today',v:fmtS(atFreedom?atFreedom.need:(plan.needNow||0)),note:[atFreedom?`You'd have ${fmtS(res.accessible)} then`:null,plan.clearMortgage&&mortgagePortions.length?`Includes clearing the mortgage left then (${fmtS(P.mortgageAt(atFreedom?res.years:0))})`:null].filter(Boolean).join(' · ')||null},
 {k:'Accessible now',v:fmtS(accessibleNow),note:`+${fmtS(plan.contrib.annual)}/yr ${plan.contrib.source==='override'?'(your override)':plan.contrib.source==='transactions'?`(Investments${plan.contrib.withdrawn>0?' less withdrawals':''}, last ${plan.contrib.days} days)`:'(budget entries)'}`},
-{k:'KiwiSaver at 65',v:`${fmtS(ksAt65)} vs ${fmtS(post65)}`,note:plan.ksAnnual>0?`Now ${fmtS(kiwisaverNow)} +${fmtS(plan.ksAnnual)}/yr until the Freedom date · ${fmtS(post65)} is the pot needed after ${P.superAge}`:`Now ${fmtS(kiwisaverNow)} · no contributions set — add your KiwiSaver details below`,warn:plan.ksAnnual<=0},
+{k:'KiwiSaver at 65',v:`${fmtS(ksAt65)} vs ${fmtS(post65)}`,note:plan.ksAnnual>0?`Now ${fmtS(kiwisaverNow)} +${fmtS(plan.ksAnnual)}/yr until ${res&&res.reached&&res.age<P.superAge?'the Freedom date':P.superAge} · ${fmtS(post65)} is the pot needed after ${P.superAge}`:`Now ${fmtS(kiwisaverNow)} · no contributions set — add your KiwiSaver details below`,warn:plan.ksAnnual<=0},
 ...(bridgeYears!=null?[{k:'Bridge years',v:`${fmtN(bridgeYears)} yrs`,note:bridgeYears>0?`Accessible money alone covers age ${fmtN(res.age)} to ${P.superAge}`:'Freedom date is after NZ Super age'}]:[]),
 {k:'Real return used',v:`${(plan.r*100).toFixed(2)}%`,note:`(1 + ${fmtN(plan.nominalPct)}% − ${plan.feePct.toFixed(2)}% fees − ${fmtN(plan.taxDragPct)}% tax) ÷ (1 + ${fmtN(plan.inflationPct)}%) − 1`},
 ];
