@@ -195,11 +195,19 @@ return{employee,employer,govt,total:employee+employer+govt};
 }
 const isIncomeTx=t=>t.ledgerlyType==='income'&&!NOT_INCOME_CATS.includes(t.ledgerlyCategory);
 const isSalaryTx=t=>t.ledgerlyType==='income'&&t.ledgerlyCategory==='Salary';
+// KiwiSaver settings are saved with the date they changed (cfg.history), so past periods keep the ones that
+// applied then. Before the first saved change, the current settings are used.
+const ksCfgAt=(cfg,dateStr)=>{const h=(cfg&&cfg.history||[]).filter(x=>x.from<=dateStr);return h.length?h.reduce((a,b)=>b.from>a.from?b:a):cfg;};
+function changeKsCfg(cfg,changes){
+const{history=[],...settings}={...cfg,...changes};
+return{...settings,history:[...history.filter(x=>x.from!==todayStr),{from:todayStr,...settings}]};
+}
 // Budget: per-period equivalent via periodAmt. Actuals: one pay's contributions per Salary transaction.
 function ksForPeriod(cfg,{actuals=false,txs=[],pDays=30.44}={}){
+if(actuals)return txs.filter(isSalaryTx).reduce((s,t)=>{const p=ksPerPay(ksCfgAt(cfg,t.date));return{employee:s.employee+p.employee,employer:s.employer+p.employer,govt:s.govt+p.govt,total:s.total+p.total};},{employee:0,employer:0,govt:0,total:0});
 const pp=ksPerPay(cfg);
 if(!pp.total)return{...pp,total:0};
-const mult=actuals?txs.filter(isSalaryTx).length:periodAmt({amount:1,recur:KS_RECUR[cfg.payFrequency]||"Fortnightly"},pDays);
+const mult=periodAmt({amount:1,recur:KS_RECUR[cfg.payFrequency]||"Fortnightly"},pDays);
 return{employee:pp.employee*mult,employer:pp.employer*mult,govt:pp.govt*mult,total:pp.total*mult};
 }
 const dayMatchesClamped=(d,start)=>{
@@ -2539,7 +2547,7 @@ return{done:amt>0,text:amt>0?`${fmt(amt)} a fortnight in your budget`:'Nothing i
 },[syncedTransactions,entries,kiwisaverCfg]);
 const[showKiwiSaver,setShowKiwiSaver]=useState(false);
 const ksPP=ksPerPay({...kiwisaverCfg,enabled:true});
-const setKs=(k,v)=>setKiwisaverCfg(c=>({...c,[k]:v}));
+const setKs=(k,v)=>setKiwisaverCfg(c=>changeKsCfg(c,{[k]:v}));
 const splitBuckets=useMemo(()=>{
 const buckets={freedom_fund:0,valuable_liability:0,cash:0,debt:0,uncategorised:0};
 const offsetByAsset={};
