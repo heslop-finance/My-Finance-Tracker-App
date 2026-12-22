@@ -265,6 +265,7 @@ const MORTGAGE_CAP_YEARS=50;
 const DAY_MS=86400000;
 const payFreq=f=>PAY_FREQS[f]?f:"fortnightly";
 const daysBetween=(a,b)=>Math.round((b-a)/DAY_MS);
+const addDaysKey=(key,n)=>{const d=parseDt(key);d.setDate(d.getDate()+n);return dateKey(d);};
 function addPayPeriods(anchor,freq,n){
 const f=payFreq(freq);const d=new Date(anchor);
 if(f==="monthly"){const day=anchor.getDate();d.setDate(1);d.setMonth(d.getMonth()+n);d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));return d;}
@@ -3182,7 +3183,7 @@ style={{display:"flex",alignItems:"center",gap:12,padding:"10px 14px",borderRadi
 );
 }
 
-function TransactionRow({t,akahuAccountMap,isEditing,setTxEditingId,categoryRules,setCategoryRules,setSyncedTransactions}){
+function TransactionRow({t,akahuAccountMap,isEditing,setTxEditingId,categoryRules,setCategoryRules,setSyncedTransactions,onDelete}){
 const[swipeX,setSwipeX]=useState(0);
 const[swiping,setSwiping]=useState(false);
 const txStart=useRef(null),tyStart=useRef(null);
@@ -3196,7 +3197,7 @@ return(
 <div style={{marginBottom:6}}>
 <div style={{position:"relative",borderRadius:10}}>
 {swipeX<0&&<div style={{position:"absolute",right:0,top:0,bottom:0,width:REVEAL,display:"flex",alignItems:"center",justifyContent:"center"}}>
-<button onClick={()=>{if(window.confirm("Delete this transaction? This only removes it from Ledgerly — it won't affect your bank account.")){setSyncedTransactions(prev=>prev.filter(x=>x.id!==t.id));setTxEditingId(null);}}} style={{background:"#ef4444",border:"none",cursor:"pointer",width:"100%",height:"100%",display:"flex",alignItems:"center",justifyContent:"center",borderRadius:"0 10px 10px 0"}}>
+<button onClick={()=>{if(window.confirm("Delete this transaction? This only removes it from Ledgerly — it won't affect your bank account.")){onDelete(t.id);setTxEditingId(null);}}} style={{background:"#ef4444",border:"none",cursor:"pointer",width:"100%",height:"100%",display:"flex",alignItems:"center",justifyContent:"center",borderRadius:"0 10px 10px 0"}}>
 <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><polyline points="3,6 5,6 21,6" stroke="white" strokeWidth="2" strokeLinecap="round"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6" stroke="white" strokeWidth="2" strokeLinecap="round"/><path d="M10 11v6M14 11v6" stroke="white" strokeWidth="2" strokeLinecap="round"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2" stroke="white" strokeWidth="2" strokeLinecap="round"/></svg>
 </button>
 </div>}
@@ -3230,7 +3231,7 @@ style={{background:t.needsReview?"rgba(251,191,36,.06)":C.bg,border:`1px solid $
 <optgroup label="Income">{INCOME_CATS.map(c=><option key={c} value={c}>{c}</option>)}</optgroup>
 </select>
 <button onClick={()=>{const newCat=t.ledgerlyCategory;const newType=INCOME_CATS.includes(newCat)?'income':'expense';const merchant=t.merchant||null;const matchField=merchant?'merchant':'description';const matchValue=(merchant||t.description||'').trim();setCategoryRules(prev=>{const exists=prev.find(r=>r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase());if(exists)return prev.map(r=>{const key=r.matchValue&&r.matchValue.toLowerCase()===matchValue.toLowerCase()||r.merchant&&r.merchant.toLowerCase()===matchValue.toLowerCase();return key?{...r,matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}:r;});return[...prev,{id:Date.now(),matchField,matchValue,ledgerlyCategory:newCat,ledgerlyType:newType}];});const matchValueLower=matchValue.toLowerCase();setSyncedTransactions(prev=>prev.map(x=>{const xVal=((matchField==='merchant'?x.merchant:x.description)||'').toLowerCase();if(x.id===t.id)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false,userEdited:true};if(xVal===matchValueLower)return{...x,ledgerlyCategory:newCat,ledgerlyType:newType,needsReview:false};return x;}));setTxEditingId(null);}} style={{background:"rgba(110,231,183,.1)",border:`1px solid ${C.green}`,borderRadius:8,padding:"7px 12px",color:C.green,fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>Save as rule</button>
-<button onClick={()=>{if(window.confirm("Delete this transaction? This only removes it from Ledgerly — it won't affect your bank account.")){setSyncedTransactions(prev=>prev.filter(x=>x.id!==t.id));setTxEditingId(null);}}} style={{background:"rgba(251,113,133,.12)",border:`1px solid ${C.red}`,borderRadius:8,padding:"7px 12px",color:C.red,fontSize:11,fontWeight:700,cursor:"pointer"}}>Delete</button>
+<button onClick={()=>{if(window.confirm("Delete this transaction? This only removes it from Ledgerly — it won't affect your bank account.")){onDelete(t.id);setTxEditingId(null);}}} style={{background:"rgba(251,113,133,.12)",border:`1px solid ${C.red}`,borderRadius:8,padding:"7px 12px",color:C.red,fontSize:11,fontWeight:700,cursor:"pointer"}}>Delete</button>
 <button onClick={()=>setTxEditingId(null)} style={{background:"none",border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 12px",color:C.t4,fontSize:11,cursor:"pointer"}}>Cancel</button>
 </div>
 <div style={{fontSize:10,color:C.t4,marginTop:6}}>"Save as rule" will automatically categorise all future {t.merchant||t.description} transactions</div>
@@ -3425,23 +3426,67 @@ const a=dateKey(start),b=dateKey(end);const isSav=id=>(accountMap[id]||{}).treat
 return transactions.filter(t=>t.hiddenTransfer&&t.amount<0&&t.date>=a&&t.date<=b&&isSav(t.account)&&!isSav(t.transferAccount)).reduce((s,t)=>s+Math.abs(t.amount),0);
 }
 const txFingerprint=t=>`${t.timestamp||t.date}|${Math.abs(t.amount)}|${t.description||''}`;
-// One sync, worked out in full from what's stored and what the bank returned. Pure: the same input
-// always gives the same rows. `added` is the rows that are new to the app and visible.
-function applySync(stored,items,{updatedAccountMap,liabilityAccountIds,categoryRules}){
+// ── ONE SYNC ──
+// Banks change transactions for a while after they first appear, so each sync re-reads this many days.
+const LOOKBACK_DAYS=14;
+// Undo a pairing, so the row can be matched afresh (its partner changed or went away).
+const unpair=t=>{const{hiddenTransfer,transferPartnerId,transferAccount,linkedPayoutId,linkedRepaymentId,linkedLoanAccount,...rest}=t;if(linkedPayoutId||(transferPartnerId&&t.isDebtRepayment))delete rest.fundedFromTreat;return rest;};
+// Point rows at new transaction or account ids, wherever a row stores one. Keeps everything else.
+function remapTxRows(rows,txMap,accMap={}){
+if(!Object.keys(txMap).length&&!Object.keys(accMap).length)return rows;
+const out=[],seen=new Set();
+rows.forEach(t=>{
+const next={...t};
+['id','linkedPayoutId','linkedRepaymentId','transferPartnerId'].forEach(k=>{if(txMap[next[k]])next[k]=txMap[next[k]];});
+['account','linkedLoanAccount','transferAccount'].forEach(k=>{if(accMap[next[k]])next[k]=accMap[next[k]];});
+if(seen.has(next.id))return;seen.add(next.id);out.push(next);
+});
+return out;
+}
+// Worked out in full from what's stored and what the bank returned. Pure: the same input always gives
+// the same rows, and running it again changes nothing. `added` is the rows new to the app and visible.
+// items must be a complete, successful reply covering at least LOOKBACK_DAYS before the newest stored row.
+function applySync(stored,items,{updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds=[]}){
 const newest=stored.reduce((m,t)=>t.date>m?t.date:m,'');
-const windowKey=newest?dateKey(new Date(parseDt(newest).getTime()-DAY_MS)):'';
-const incoming=items.map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
+const windowKey=newest?addDaysKey(newest,-LOOKBACK_DAYS):'';
+const deleted=new Set(deletedIds);
+const incoming=items.filter(t=>!deleted.has(t.id)).map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
 const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
-const storedIds=new Set(stored.map(t=>t.id));const isStored=t=>storedIds.has(t.id);
-let rows=[...stored,...processed.filter(t=>!isStored(t))];
+const returnedIds=new Set(items.map(t=>t.id)),returnedAccounts=new Set(items.map(t=>t.account));
+let base=stored;
+// Stored rows in the window that the bank no longer returns. An account that returned nothing loses nothing.
+const missing=t=>newest&&t.date>=windowKey&&returnedAccounts.has(t.account)&&!returnedIds.has(t.id);
+// Same transaction under a new id: keep the row, with its edits, and give it the new id.
+const had=new Set(stored.map(t=>t.id)),fresh=processed.filter(t=>!had.has(t.id)),reissued={},taken=new Set();
+stored.filter(missing).forEach(s=>{
+const m=fresh.filter(f=>!taken.has(f.id)&&f.account===s.account&&f.amount===s.amount&&Math.abs(daysBetween(parseDt(f.date),parseDt(s.date)))<=3).sort((a,b)=>Math.abs(txWhen(a)-txWhen(s))-Math.abs(txWhen(b)-txWhen(s)))[0];
+if(m){taken.add(m.id);reissued[s.id]=m.id;}
+});
+base=remapTxRows(base,reissued);
+// Changed by the bank: take its details, keep the user's category, switches and notes.
+const fromBank=new Map(processed.map(t=>[t.id,t]));const broken=new Set();
+base=base.map(s=>{
+const b=fromBank.get(s.id);if(!b)return s;
+const fields=['amount','description','merchant','date','type','timestamp','akahuCategory'].filter(k=>(b[k]??null)!==(s[k]??null));
+if(!fields.length)return s;
+let next={...s};fields.forEach(k=>{next[k]=b[k];});
+if(next.amount!==s.amount&&(isPairedTransfer(s)||isLinkedLeg(s))){broken.add(s.id);next=unpair(next);}
+if(Math.sign(b.amount)!==Math.sign(s.amount)&&!s.userEdited){const{isSavingsDeposit,isSinkingFundDeposit,isSinkingFundPayout,isDebtRepayment,...rest}=next;next={...rest,...b};}
+else if(s.needsReview&&!s.userEdited)next={...next,ledgerlyType:b.ledgerlyType,ledgerlyCategory:b.ledgerlyCategory,needsReview:b.needsReview};
+return next;
+});
+// Dropped by the bank.
+base=base.filter(t=>{if(!missing(t))return true;broken.add(t.id);return false;});
+if(broken.size)base=base.map(t=>[t.transferPartnerId,t.linkedPayoutId,t.linkedRepaymentId].some(id=>broken.has(id))?unpair(t):t);
+const storedIds=new Set(base.map(t=>t.id));const isStored=t=>storedIds.has(t.id);
+let rows=[...base,...processed.filter(t=>!isStored(t))];
 // Sinking fund → loan repayments first, over everything stored plus the new batch.
 rows=applySinkingLoanLinks(rows,matchSinkingLoanPairs(rows));
 // Then transfers: recent stored legs plus the new ones, so a leg stored in an earlier sync can still
 // meet its partner.
 rows=applyTransferPairs(rows,findTransferPairs(rows.filter(t=>!isStored(t)||t.date>=windowKey),updatedAccountMap),isStored);
 // Drop a new row the bank sent twice under two ids. Hidden legs can share a fingerprint, so skip them.
-const returned=new Set(processed.map(t=>t.id));
-const seen=new Set(rows.filter(t=>isStored(t)&&returned.has(t.id)&&!t.hiddenTransfer).map(txFingerprint));
+const seen=new Set(rows.filter(t=>isStored(t)&&returnedIds.has(t.id)&&!t.hiddenTransfer).map(txFingerprint));
 rows=rows.filter(t=>{if(isStored(t)||t.hiddenTransfer)return true;const k=txFingerprint(t);if(seen.has(k))return false;seen.add(k);return true;});
 return{transactions:rows,added:rows.filter(t=>!isStored(t)&&!t.hiddenTransfer)};
 }
@@ -3724,6 +3769,8 @@ const[showExpenseSection,setShowExpenseSection]=useState(false);
 const[allTransactions,setSyncedTransactions]=useState(()=>AKAHU_ENABLED?loadLS('ft_transactions',[]):[]);
 const syncedTransactions=useMemo(()=>allTransactions.filter(t=>!t.hiddenTransfer),[allTransactions]);
 const allTransactionsRef=useRef(allTransactions);allTransactionsRef.current=allTransactions;
+const[deletedTxIds,setDeletedTxIds]=useState(()=>loadLS('ft_deletedTxIds',[])); // never re-added by a sync
+const deleteTransaction=id=>{setDeletedTxIds(prev=>prev.includes(id)?prev:[...prev,id]);setSyncedTransactions(prev=>prev.filter(x=>x.id!==id));};
 const[lastSynced,setLastSynced]=useState(()=>loadLS('ft_lastSynced',null));
 const[akahuBalances,setAkahuBalances]=useState(()=>AKAHU_ENABLED?loadLS('ft_akahuBalances',[]):[]);
 const[akahuAccountMap,setAkahuAccountMap]=useState(()=>loadLS('ft_akahuAccountMap',{}));
@@ -3812,6 +3859,7 @@ useEffect(()=>{localStorage.setItem('ft_upcomingPayments',JSON.stringify(upcomin
 useEffect(()=>{localStorage.setItem('ft_displayPeriod',JSON.stringify(displayPeriod));},[displayPeriod]);
 // With Akahu off these two start empty, so saving them would wipe the stored bank data.
 useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_transactions',JSON.stringify(allTransactions));},[allTransactions]);
+useEffect(()=>{localStorage.setItem('ft_deletedTxIds',JSON.stringify(deletedTxIds));},[deletedTxIds]);
 useEffect(()=>{localStorage.setItem('ft_lastSynced',JSON.stringify(lastSynced));},[lastSynced]);
 useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_akahuBalances',JSON.stringify(akahuBalances));},[akahuBalances]);
 useEffect(()=>{localStorage.setItem('ft_akahuAccountMap',JSON.stringify(akahuAccountMap));},[akahuAccountMap]);
@@ -3927,9 +3975,8 @@ setSyncing(true);
 const syncStart=Date.now();
 try{
 const mostRecent=allTransactions.length?allTransactions.reduce((latest,t)=>t.date>latest?t.date:latest,'2000-01-01'):null;
-const startDate=mostRecent?new Date(mostRecent):null;
-if(startDate)startDate.setDate(startDate.getDate()-1);
-const startParam=startDate?`?start=${dateKey(startDate)}`:'';
+// One day more than is reconciled, so the first reconciled day is always complete.
+const startParam=mostRecent?`?start=${addDaysKey(mostRecent,-LOOKBACK_DAYS-1)}`:'';
 const[txRes,balRes]=await Promise.all([
 fetch(`/.netlify/functions/akahu-transactions${startParam}`,{headers:{'x-ledgerly-key':apiKey}}),
 fetch('/.netlify/functions/akahu-balances',{headers:{'x-ledgerly-key':apiKey}}),
@@ -3947,7 +3994,7 @@ const balData=await readSyncReply(balRes,'balances');
 if(balData.items.length===0)throw new SyncReplyError('no account balances came back');
 const updatedAccountMap=buildUpdatedAccountMap(akahuAccountMap,balData.items,liabilities,accountSettings);
 const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
-const synced=applySync(allTransactionsRef.current,txData.items,{updatedAccountMap,liabilityAccountIds,categoryRules});
+const synced=applySync(allTransactionsRef.current,txData.items,{updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds:deletedTxIds});
 setAkahuBalances(balData.items);
 setAkahuAccountMap(updatedAccountMap);
 setGoals(prev=>prev.map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.items||[]).find(a=>a.id===g.akahuAccountId);if(!bal||bal.balance==null)return g;return{...g,saved:Math.max(0,bal.balance)};}));
@@ -4387,7 +4434,7 @@ return <>
 </div>
 <div style={{maxHeight:480,overflowY:"auto"}}>
 {displayedTransactions.map(t=>(
-<TransactionRow key={t.id} t={t} akahuAccountMap={akahuAccountMap} isEditing={txEditingId===t.id} setTxEditingId={setTxEditingId} categoryRules={categoryRules} setCategoryRules={setCategoryRules} setSyncedTransactions={setSyncedTransactions}/>
+<TransactionRow key={t.id} t={t} akahuAccountMap={akahuAccountMap} isEditing={txEditingId===t.id} setTxEditingId={setTxEditingId} categoryRules={categoryRules} setCategoryRules={setCategoryRules} setSyncedTransactions={setSyncedTransactions} onDelete={deleteTransaction}/>
 ))}
 {txLimit<filteredTransactionCount&&(
 <div style={{textAlign:"center",padding:"12px 0 4px"}}>
