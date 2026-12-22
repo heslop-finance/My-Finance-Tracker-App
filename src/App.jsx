@@ -659,8 +659,8 @@ const monthKeyOf=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}`;
 const MON_LONG=["January","February","March","April","May","June","July","August","September","October","November","December"];
 // ── RECURRING CHARGES ──
 const RECUR_BUCKETS=[{label:'Weekly',days:7,slack:2,perYear:52,min:4},{label:'Fortnightly',days:14,slack:3,perYear:26,min:4},{label:'Monthly',days:30.44,slack:5,perYear:12,min:3},{label:'Every 2 months',days:60.9,slack:9,perYear:6,min:3},{label:'Quarterly',days:91.3,slack:10,perYear:4,min:3},{label:'Yearly',days:365.25,slack:15,perYear:1,min:3}];
-// Regular shopping isn't a subscription, however regular it is: supermarkets, fuel and transport, cafés.
-const NOT_RECURRING_CATS=new Set(['Groceries','Transport','Eating & Drinking Out']);
+// Regular shopping isn't a subscription, however regular it is (supermarkets, fuel and transport, cafés), and nor is saving.
+const NOT_RECURRING_CATS=new Set(['Groceries','Transport','Eating & Drinking Out',...SAVINGS_CATS]);
 // One merchant's payments split into separate charges by amount. A payment joins the charge whose current
 // price is nearest, within 30% (a price change), or is about twice it (a catch-up).
 function splitByAmount(txs){
@@ -3908,7 +3908,7 @@ return(
 {pts.map((p,i)=>(i===0||i===pts.length-1||i%3===0)?<text key={i} x={x(i)} y={H-6} fill={p.soFar?C.t3:C.t5} fontSize={8} textAnchor={i===0?'start':i===pts.length-1?'end':'middle'}>{p.soFar?'so far':p.label}</text>:null)}
 {hover!=null&&<line x1={x(hover)} x2={x(hover)} y1={T} y2={H-B} stroke={C.t4} strokeDasharray="2 2"/>}
 </svg>
-{on.homeEquityRate&&pts.some(p=>p.homeEquityEst)&&<div style={{fontSize:10,color:C.t4,marginTop:4}}>○ Home Equity estimated from your loan for months before stored repayments.</div>}
+{on.homeEquityRate&&pts.some(p=>p.homeEquityEst)&&<div style={{fontSize:10,color:C.t4,marginTop:4}}>○ Home Equity includes estimates where a repayment isn't stored.</div>}
 {shading.length>0&&<div style={{display:'flex',gap:14,fontSize:10,color:C.t3,marginTop:4}}>
 <span style={{display:'flex',alignItems:'center',gap:4}}><svg width={12} height={10}><rect width={12} height={10} fill="url(#trHatchKept)"/></svg>Gap kept</span>
 <span style={{display:'flex',alignItems:'center',gap:4}}><svg width={12} height={10}><rect width={12} height={10} fill="url(#trHatchOver)"/></svg>Overspent</span>
