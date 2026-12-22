@@ -3293,6 +3293,15 @@ const map=ledgerlyType==='income'?INCOME_CATEGORY_MAP:CATEGORY_MAP;
 const mapped=t.akahuCategory?map[t.akahuCategory]:undefined;
 return{...t,ledgerlyType,ledgerlyCategory:mapped||'Other',needsReview:!mapped};
 }
+// A bank function's reply, checked. Throws a SyncReplyError with a reason that can be shown.
+class SyncReplyError extends Error{}
+async function readSyncReply(res,what){
+let data=null;
+try{data=await res.json();}catch{/* not JSON: handled below */}
+if(!res.ok)throw new SyncReplyError((data&&data.message)||`the ${what} request failed (${res.status})`);
+if(!data||!Array.isArray(data.items))throw new SyncReplyError(`the ${what} reply wasn't readable`);
+return data;
+}
 const NEVER_TRANSFER_TYPES=new Set(['EFTPOS','DIRECT DEBIT','PAYMENT','ATM','CREDIT CARD']);
 function canBeTransferLeg(t){
 return !NEVER_TRANSFER_TYPES.has((t.type||'').toUpperCase());
@@ -3864,28 +3873,29 @@ const startParam=startDate?`?start=${dateKey(startDate)}`:'';
 const[txRes,balRes]=await Promise.all([
 fetch(`/.netlify/functions/akahu-transactions${startParam}`,{headers:{'x-ledgerly-key':apiKey}}),
 fetch('/.netlify/functions/akahu-balances',{headers:{'x-ledgerly-key':apiKey}}),
-]);
+]).catch(()=>{throw new SyncReplyError("couldn't reach the server");});
 if(txRes.status===401||balRes.status===401){setKeyPrompt('wrong');return;}
-if(txRes.status===429){
+if(txRes.status===429||balRes.status===429){
 const nextAvailable=lastSynced?new Date(new Date(lastSynced).getTime()+60*60*1000):null;
 const timeStr=nextAvailable?nextAvailable.toLocaleTimeString('en-NZ',{hour:'2-digit',minute:'2-digit'}):'soon';
 setSyncError(`Rate limited — next sync available at ${timeStr}`);
 return;
 }
-setSyncError(null);
-const txData=await txRes.json();
-const balData=await balRes.json();
-setAkahuBalances(balData.items||[]);
+// Read and check both replies before changing any state: a sync applies in full or not at all.
+const txData=await readSyncReply(txRes,'transactions');
+const balData=await readSyncReply(balRes,'balances');
+if(balData.items.length===0)throw new SyncReplyError('no account balances came back');
 const updatedAccountMap=buildUpdatedAccountMap(akahuAccountMap,balData.items,liabilities,accountSettings);
+const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
+const incoming=txData.items.map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
+const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
+setAkahuBalances(balData.items);
 setAkahuAccountMap(updatedAccountMap);
 setGoals(prev=>prev.map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.items||[]).find(a=>a.id===g.akahuAccountId);if(!bal||bal.balance==null)return g;return{...g,saved:Math.max(0,bal.balance)};}));
 setUpcomingPayments(prev=>prev.map(p=>{if(!p.akahuAccountId)return p;const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(!bal||bal.balance==null)return p;return{...p,saved:Math.max(0,bal.balance)};}));
 setAssets(prev=>prev.map(a=>{if(!a.akahuAccountId)return a;const bal=(balData.items||[]).find(b=>b.id===a.akahuAccountId);if(!bal||bal.balance==null)return a;return{...a,value:Math.max(0,bal.balance)};}));
 setLiabilities(prev=>prev.map(l=>{if(!l.akahuAccountId)return l;const bal=(balData.items||[]).find(b=>b.id===l.akahuAccountId);if(!bal||bal.balance==null)return l;return{...l,value:Math.abs(bal.balance)};}));
 setMortgagePortions(prev=>prev.map(p=>{let next=p;if(p.akahuAccountId){const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(bal&&bal.balance!=null)next={...next,liveBalance:Math.abs(bal.balance)};}if((p.offsetAccountIds||[]).length)next={...next,offsetLiveBalance:offsetBalanceOf({offsetAccountIds:p.offsetAccountIds},balData.items||[])};return next;}));
-const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
-const incoming=(txData.items||[]).map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
-const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
 const newTxsForPmt=[];
 const windowKey=startDate?dateKey(startDate):null;
 setSyncedTransactions(prev0=>{
@@ -3919,9 +3929,11 @@ const anchor=p.anchorDate||p.dueDate;return{...p,anchorDate:anchor,dueDate:advan
 }).filter(Boolean));
 }
 setLastSynced(new Date().toISOString());
+setSyncError(null);
 localStorage.setItem('ft_init','true');
 }catch(err){
 console.error('Sync failed:',err);
+setSyncError(`Sync failed: ${err instanceof SyncReplyError?err.message.replace(/\.$/,''):'something went wrong'}. Nothing was changed.`);
 }finally{
 const elapsed=Date.now()-syncStart;
 if(elapsed<600)await new Promise(res=>setTimeout(res,600-elapsed));

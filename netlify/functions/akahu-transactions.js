@@ -18,7 +18,8 @@ exports.handler = async (event) => {
         'X-Akahu-ID': appToken,
       }
     });
-    return res.json();
+    const data = await res.json().catch(() => ({}));
+    return res.ok ? data : { ...data, success: false, status: res.status };
   };
 
   try {
@@ -26,13 +27,13 @@ exports.handler = async (event) => {
     let cursor = null;
     do {
       const data = await fetchPage(cursor);
-      if (!data.success) {
+      if (!data.success || !Array.isArray(data.items)) {
         if (data.status === 429) {
           return reply(429, { error: 'rate_limited', message: data.message || 'Rate limited' });
         }
-        throw new Error(data.message || 'Akahu error');
+        return reply(502, { error: 'akahu_error', message: data.message || 'Akahu error' });
       }
-      allItems = allItems.concat(data.items || []);
+      allItems = allItems.concat(data.items);
       cursor = data.cursor?.next || null;
     } while (cursor);
 
@@ -50,6 +51,6 @@ exports.handler = async (event) => {
 
     return reply(200, { items: stripped });
   } catch (err) {
-    return reply(500, { error: err.message });
+    return reply(502, { error: 'akahu_error', message: 'Could not reach Akahu' });
   }
 };

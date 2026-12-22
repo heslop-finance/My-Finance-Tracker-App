@@ -21,9 +21,15 @@ exports.handler = async (event) => {
         'X-Akahu-ID': appToken,
       }
     });
-    const data = await response.json();
-    return reply(200, { items: (data.items || []).map(strip) });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 429 || data.status === 429) {
+      return reply(429, { error: 'rate_limited', message: data.message || 'Rate limited' });
+    }
+    if (!response.ok || data.success === false || !Array.isArray(data.items)) {
+      return reply(502, { error: 'akahu_error', message: data.message || 'Akahu error' });
+    }
+    return reply(200, { items: data.items.map(strip) });
   } catch (err) {
-    return reply(500, { error: err.message });
+    return reply(502, { error: 'akahu_error', message: 'Could not reach Akahu' });
   }
 };
