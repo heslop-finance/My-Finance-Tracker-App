@@ -1932,15 +1932,17 @@ const h={fontSize:12,fontWeight:700,color:C.t2,marginBottom:8};
 if(!house)return(<div style={box}><div style={h}>Home equity</div><div style={{fontSize:11,color:C.t4}}>Add your home as an asset on the Net Worth tab to see your equity.</div></div>);
 if(purchase==null)return(<div style={box}><div style={h}>Home equity</div><button onClick={onAddPrice} style={{background:'none',border:'none',padding:0,color:C.cyan,fontSize:12,cursor:'pointer',fontFamily:F.sans,textDecoration:'underline'}}>Add your purchase price to see the breakdown</button></div>);
 const houseValue=Number(house.value)||0;
-const deposit=purchase-originalLoan,repaid=originalLoan-liveBalance,valueChange=houseValue-purchase;
-const total=deposit+repaid+valueChange;
+const otherBorrowing=portions.filter(p=>p.notForPurchase).reduce((s,p)=>s+(Number(p.principal)||0),0);
+const purchaseLoan=originalLoan-otherBorrowing;
+const deposit=purchase-purchaseLoan,repaid=originalLoan-liveBalance,valueChange=houseValue-purchase;
+const total=deposit-otherBorrowing+repaid+valueChange;
 // The figure Net Worth uses: the home minus the liabilities secured on it (or linked to the loan accounts).
 const loanAccts=new Set(portions.map(p=>p.akahuAccountId).filter(Boolean));
 let nwLoans=liabilities.filter(l=>l.offsetsAssetId&&String(l.offsetsAssetId)===String(house.id));
 if(!nwLoans.length)nwLoans=liabilities.filter(l=>l.akahuAccountId&&loanAccts.has(l.akahuAccountId));
 const nwEquity=nwLoans.length?houseValue-nwLoans.reduce((s,l)=>s+(Number(l.value)||0),0):null;
 const mismatch=nwEquity!=null&&Math.abs(nwEquity-total)>=1;
-const rows=[{l:'Deposit',v:deposit,n:`${fmtS(purchase)} price − ${fmtS(originalLoan)} borrowed`},{l:'Principal repaid',v:repaid,n:`${fmtS(originalLoan)} − ${fmtS(liveBalance)} owing`},{l:'Value change',v:valueChange,n:`${house.label} ${fmtS(houseValue)} − ${fmtS(purchase)} paid`}];
+const rows=[{l:'Deposit',v:deposit,n:`${fmtS(purchase)} price − ${fmtS(purchaseLoan)} borrowed`},...(otherBorrowing>0?[{l:'Other borrowing',v:-otherBorrowing,n:portions.filter(p=>p.notForPurchase).map(p=>p.label).join(', ')}]:[]),{l:'Principal repaid',v:repaid,n:`${fmtS(originalLoan)} − ${fmtS(liveBalance)} owing`},{l:'Value change',v:valueChange,n:`${house.label} ${fmtS(houseValue)} − ${fmtS(purchase)} paid`}];
 return(
 <div style={box} data-testid="home-equity-breakdown">
 <div style={h}>Home equity</div>
@@ -2402,6 +2404,10 @@ return(
 </Row>
 {offsetSavings[p.id]&&<div style={{fontSize:11,color:C.green,marginTop:6}}>Offset ({fmtS(pst.offsetBalance)}) saves {fmtS(offsetSavings[p.id].interest)} interest and {offsetSavings[p.id].months} month{offsetSavings[p.id].months===1?'':'s'}</div>}
 {expanded&&<PortionDetail portion={p} loanCfg={loanCfg} updatePortion={updatePortion} akahuBalances={akahuBalances} state={pst} rateFormRequest={rateFormReq&&rateFormReq.id===p.id?rateFormReq:null}/>}
+{expanded&&<div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:10,paddingTop:10,borderTop:`1px solid ${C.border}`}}>
+<div style={{fontSize:11,color:C.t3,maxWidth:'75%'}}>Not used to buy the house? (e.g. a top-up. Shown as other borrowing in your home equity, not taken off your deposit)</div>
+<button aria-label="Not used to buy the house" onClick={()=>updatePortion(p.id,x=>({...x,notForPurchase:x.notForPurchase?undefined:true}))} style={{background:p.notForPurchase?'rgba(110,231,183,.15)':'none',border:`1px solid ${p.notForPurchase?C.green:C.t5}`,borderRadius:6,padding:'4px 10px',color:p.notForPurchase?C.green:C.t4,fontSize:11,fontWeight:600,cursor:'pointer',flexShrink:0}}>{p.notForPurchase?'Yes':'No'}</button>
+</div>}
 {pst&&pst.balance>0&&<RefixPlanner portion={p} state={pst} schedule={portionSchedules.find(x=>x.id===p.id)?.schedule||[]} rates={carded.rates||{}} setRates={setCardedRate} ratesEnteredAt={carded.enteredAt} updatePortion={updatePortion} splitPortion={splitPortion}/>}
 </div>
 );
