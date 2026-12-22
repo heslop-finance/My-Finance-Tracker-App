@@ -147,7 +147,7 @@ return out;
 const isOutflowTx=t=>t.ledgerlyType==='expense'&&!(t.isSavingsDeposit&&!INVEST_CATS.has(t.ledgerlyCategory))&&!t.isSinkingFundDeposit&&!t.linkedPayoutId;
 // "Doesn't repeat": counts in its own period, but not in long-run averages, projections or FI figures.
 const isRepeating=t=>!t.oneOff;
-const isTrueExpTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
+const isTrueExpTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&t.fundedFromTreat!=='sinking'&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 const fmtRangeDay=d=>`${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()]} ${d.getDate()} ${MON_SHORT[d.getMonth()]}`;
 // Paydays on the fortnightly cycle that fall in a given month.
 function cyclePaydaysInMonth(year,month){
@@ -421,7 +421,7 @@ const ff=assets.filter(a=>a.splitCategory==='freedom_fund'&&a.feeOcf!=null&&a.fe
 const base=ff.reduce((s,a)=>s+(Number(a.value)||0),0);
 return base>0?ff.reduce((s,a)=>s+(Number(a.value)||0)*(Number(a.feeOcf)||0),0)/base:0;
 }
-const isSpendTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')&&!SAVINGS_CATS.has(t.ledgerlyCategory);
+const isSpendTx=t=>t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundPayout&&t.fundedFromTreat!=='sinking'&&!SAVINGS_CATS.has(t.ledgerlyCategory);
 // Sum matching transactions over the last windowDays, annualised by the days actually covered
 // (data may start less than windowDays ago). A long-run figure, so rows marked "Doesn't repeat" stay out.
 function txWindowAnnual(transactions,filter,windowDays){
@@ -3283,10 +3283,10 @@ style={{background:t.needsReview?"rgba(251,191,36,.06)":C.bg,border:`1px solid $
 <div style={{fontSize:11,color:C.t3,maxWidth:'75%'}}>Doesn't repeat? (counts now, but stays out of averages, projections and your Freedom date)</div>
 <button aria-label="Doesn't repeat" onClick={()=>setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,oneOff:x.oneOff?undefined:true}:x))} style={{background:t.oneOff?'rgba(110,231,183,.15)':'none',border:`1px solid ${t.oneOff?C.green:C.t5}`,borderRadius:6,padding:'4px 10px',color:t.oneOff?C.green:C.t4,fontSize:11,fontWeight:600,cursor:'pointer',flexShrink:0}}>{t.oneOff?'Yes':'No'}</button>
 </div>
-{t.isDebtRepayment&&(
+{t.ledgerlyType==='expense'&&!t.isSavingsDeposit&&!t.isSinkingFundDeposit&&!t.isSinkingFundPayout&&!SAVINGS_CATS.has(t.ledgerlyCategory)&&(
 <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:10,paddingTop:10,borderTop:`1px solid ${C.border}`}}>
-<div style={{fontSize:11,color:C.t3,maxWidth:'75%'}}>Funded from a sinking fund? (excludes from Outgoings/Expense Ratio, stays visible in charts and calendar)</div>
-<button onClick={()=>setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,fundedFromTreat:x.fundedFromTreat==='sinking'?undefined:'sinking'}:x))} style={{background:t.fundedFromTreat==='sinking'?'rgba(110,231,183,.15)':'none',border:`1px solid ${t.fundedFromTreat==='sinking'?C.green:C.t5}`,borderRadius:6,padding:'4px 10px',color:t.fundedFromTreat==='sinking'?C.green:C.t4,fontSize:11,fontWeight:600,cursor:'pointer',flexShrink:0}}>{t.fundedFromTreat==='sinking'?'Yes':'No'}</button>
+<div style={{fontSize:11,color:C.t3,maxWidth:'75%'}}>Funded from a sinking fund? (already set aside, so it's left out of Outgoings, Expense Ratio and Spending by Category, but stays in the daily chart and calendar)</div>
+<button aria-label="Funded from a sinking fund" onClick={()=>setSyncedTransactions(prev=>prev.map(x=>x.id===t.id?{...x,fundedFromTreat:x.fundedFromTreat==='sinking'?undefined:'sinking'}:x))} style={{background:t.fundedFromTreat==='sinking'?'rgba(110,231,183,.15)':'none',border:`1px solid ${t.fundedFromTreat==='sinking'?C.green:C.t5}`,borderRadius:6,padding:'4px 10px',color:t.fundedFromTreat==='sinking'?C.green:C.t4,fontSize:11,fontWeight:600,cursor:'pointer',flexShrink:0}}>{t.fundedFromTreat==='sinking'?'Yes':'No'}</button>
 </div>
 )}
 </div>
@@ -4262,7 +4262,7 @@ const actualExpenses=actualTrueExp+actualSavingsAmt+actualFreedomAmt;
 const ksActual=useMemo(()=>ksForPeriod(kiwisaverCfg,{actuals:true,txs:periodTransactions}),[kiwisaverCfg,periodTransactions]);
 const actualSavingsRate=actualRates?.savingsRate??0;
 const actualFreedomRate=actualRates?.freedomRate??0;
-const actualByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSinkingFundPayout&&!(t.isDebtRepayment&&t.fundedFromTreat==='sinking')).forEach(t=>{const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
+const actualByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>t.ledgerlyType==='expense'&&!t.isSinkingFundPayout&&t.fundedFromTreat!=='sinking').forEach(t=>{const c=t.ledgerlyCategory||'Other';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const actualIncByCategory=useMemo(()=>{const map={};periodTransactions.filter(t=>isIncomeTx(t)).forEach(t=>{const c=t.ledgerlyCategory||'Other Income';map[c]=(map[c]||0)+Math.abs(t.amount);});return Object.entries(map).sort((a,b)=>b[1]-a[1]);},[periodTransactions]);
 const hasActualData=periodTransactions.length>0;
 // Pace: spend so far vs the last 3 full periods at the same day (shared with the daily chart's projection).
