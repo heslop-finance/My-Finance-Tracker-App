@@ -433,6 +433,22 @@ const from=new Date(today);from.setDate(from.getDate()-windowDays);const fromKey
 const total=transactions.filter(t=>t.date>fromKey&&t.date<=todayStr&&isRepeating(t)&&filter(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 return{annual:total*365/days,days,total};
 }
+// The last n full pay cycles the data covers, newest first.
+function recentCycles(transactions,n){
+if(!transactions.length)return[];
+const earliest=transactions.reduce((a,t)=>t.date<a?t.date:a,transactions[0].date);const out=[];
+for(let k=1;k<=n;k++){const r=getPeriodRange('fortnightly',-k);if(dateKey(r.start)<earliest)break;const txs=getTransactionsForPeriod(transactions,r);if(txs.length)out.push(txs);}
+return out;
+}
+// What really came in and went out per fortnight over the last six full pay cycles, without rows marked
+// "Doesn't repeat". null with fewer than three cycles: use the budget instead.
+function recentActuals(transactions){
+const cycles=recentCycles(transactions,6);if(cycles.length<3)return null;
+const rates=cycles.map(txs=>{const keep=txs.filter(isRepeating);const s=f=>keep.filter(f).reduce((a,t)=>a+Math.abs(t.amount),0);return{income:s(isIncomeTx),trueExp:s(isTrueExpTx),saved:s(t=>t.isSavingsDeposit||SAVINGS_CATS.has(t.ledgerlyCategory))};});
+const avg=k=>rates.reduce((a,r)=>a+r[k],0)/rates.length;
+return{income:avg('income'),trueExp:avg('trueExp'),saved:avg('saved'),cycles:cycles.length};
+}
+const PER_MONTH=30.44/14; // fortnights in a month
 const BILL_PER_YEAR={Weekly:52,Fortnightly:26,Monthly:12,Quarterly:4,Yearly:1};
 // Sinking funds that save for a repeating bill but are under a year old: their deposits so far say little
 // about a year, so use the bill's yearly cost. Funds for costs that end before FI don't matter here.
@@ -2429,20 +2445,22 @@ const freedomFundTotal=useMemo(()=>assets.filter(a=>a.splitCategory==='freedom_f
 const emergencyFundTotal=useMemo(()=>assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+(Number(a.value)||0),0),[assets]);
 const monthlyNoFrills=useMemo(()=>entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0),[entries]);
 const monthlyIncome=useMemo(()=>entries.filter(e=>e.type==='income'&&e.recur!=='One-off').reduce((s,e)=>s+periodAmt(e,30.44),0),[entries]);
-const monthlyGap=monthlyIncome-monthlyNoFrills;
+const recent=useMemo(()=>recentActuals(syncedTransactions),[syncedTransactions]);
+const budgetGap=monthlyIncome-monthlyNoFrills;
+const monthlySpend=recent?recent.trueExp*PER_MONTH:monthlyNoFrills;
+const monthlyGap=recent?(recent.income-recent.trueExp)*PER_MONTH:budgetGap;
 const debtThreshold=Number(freedomMapCfg.debtThreshold)||6;
 const expensiveDebts=useMemo(()=>liabilities.filter(l=>(Number(l.interestRate)||0)>debtThreshold&&(Number(l.value)||0)>0),[liabilities,debtThreshold]);
 const starterBuffer=Number(freedomMapCfg.starterBuffer)||0;
 const bufferMonths=Number(freedomMapCfg.bufferMonths)||3;
-const fullBufferTarget=monthlyNoFrills*bufferMonths;
-const investedThisPeriod=useMemo(()=>{
-if(actualsMode&&syncedTransactions.length>0){
-const txs=getTransactionsForPeriod(syncedTransactions,getPeriodRange(displayPeriod,actualsOffset));
-return txs.filter(t=>INVEST_CATS.has(t.ledgerlyCategory)).reduce((s,t)=>s+Math.abs(t.amount),0)+ksForPeriod(kiwisaverCfg,{actuals:true,txs}).total;
-}
-const days=PERIODS.find(p=>p.key===displayPeriod)?.days||30.44;
-return entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&INVEST_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,days),0)+ksForPeriod(kiwisaverCfg,{pDays:days}).total;
-},[actualsMode,actualsOffset,syncedTransactions,displayPeriod,entries,kiwisaverCfg]);
+const fullBufferTarget=monthlySpend*bufferMonths;
+// Invested in at least three of the last four full pay cycles; before there are three, the budget decides.
+const investing=useMemo(()=>{
+const cycles=recentCycles(syncedTransactions,4);
+if(cycles.length>=3){const n=cycles.filter(txs=>txs.some(t=>INVEST_CATS.has(t.ledgerlyCategory))||ksForPeriod(kiwisaverCfg,{actuals:true,txs}).total>0).length;return{done:n>=3,text:`Invested in ${n} of your last ${cycles.length} pay cycles`};}
+const amt=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&INVEST_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,14),0)+ksForPeriod(kiwisaverCfg,{pDays:14}).total;
+return{done:amt>0,text:amt>0?`${fmt(amt)} a fortnight in your budget`:'Nothing invested in your budget'};
+},[syncedTransactions,entries,kiwisaverCfg]);
 const[showKiwiSaver,setShowKiwiSaver]=useState(false);
 const ksPP=ksPerPay({...kiwisaverCfg,enabled:true});
 const setKs=(k,v)=>setKiwisaverCfg(c=>({...c,[k]:v}));
@@ -2492,11 +2510,11 @@ done:plan.freedomYear!=null&&plan.freedomYear<=thisYearNum,
 detail:`${fmt(accessibleNow)} of ${fmt(plan.needNow)} accessible needed`,
 }]:[];
 const freedomStages=[
-{key:'gap',label:'Gap',done:monthlyGap>0,detail:monthlyGap>0?`+${fmt(monthlyGap)}/mo spare`:`${fmt(Math.abs(monthlyGap))}/mo short — spending exceeds income`},
+{key:'gap',label:'Gap',done:monthlyGap>0,detail:`${monthlyGap>0?`+${fmt(monthlyGap)}/mo spare`:`${fmt(Math.abs(monthlyGap))}/mo short, spending exceeds income`} ${recent?`over your last ${recent.cycles} pay cycles · budget ${budgetGap<0?'−':'+'}${fmt(Math.abs(budgetGap))}/mo`:'in your budget (needs three full pay cycles of transactions to use actual figures)'}`},
 {key:'starter',label:'Starter',done:emergencyFundTotal>=starterBuffer&&starterBuffer>0,detail:`${fmt(emergencyFundTotal)} of ${fmt(starterBuffer)} starter buffer`},
 {key:'debt',label:'Debt',done:expensiveDebts.length===0,detail:expensiveDebts.length===0?`No debt above ${debtThreshold}%`:`${expensiveDebts.length} debt${expensiveDebts.length>1?'s':''} above ${debtThreshold}%: ${expensiveDebts.map(l=>l.label).join(', ')}`},
 {key:'buffer',label:'Buffer',done:fullBufferTarget>0&&emergencyFundTotal>=fullBufferTarget,detail:fullBufferTarget>0?`${fmt(emergencyFundTotal)} of ${fmt(fullBufferTarget)} (${bufferMonths} months)`:'Add recurring expense entries to set this target'},
-{key:'invest',label:'Invest',done:investedThisPeriod>0,detail:investedThisPeriod>0?`${fmt(investedThisPeriod)} invested ${actualsMode&&actualsOffset!==0?'last':'this'} ${PWORD[displayPeriod]} · ${fmt(freedomFundTotal)} total`:`Nothing invested ${actualsMode&&actualsOffset!==0?'last':'this'} ${PWORD[displayPeriod]}${freedomFundTotal>0?` · ${fmt(freedomFundTotal)} total`:''}`},
+{key:'invest',label:'Invest',done:investing.done,detail:`${investing.text}${freedomFundTotal>0?` · ${fmt(freedomFundTotal)} total`:''}`},
 ...milestoneStages,
 ...freedomFreedomStage,
 ];
@@ -4308,7 +4326,8 @@ const reviewEntry=monthlyReviews.find(r=>r.month===reviewKey);
 const openReview=()=>{setMonthlyReviews(prev=>prev.some(r=>r.month===reviewKey)?prev.map(r=>r.month===reviewKey&&!r.openedAt?{...r,openedAt:new Date().toISOString()}:r):[...prev,{month:reviewKey,openedAt:new Date().toISOString(),note:''}]);setShowReview(true);};
 const setReviewNote=note=>setMonthlyReviews(prev=>prev.map(r=>r.month===reviewKey?{...r,note}:r));
 const emergencyFundTotalApp=assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+(Number(a.value)||0),0);
-const bufferTargetApp=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0)*(Number(freedomMapCfg.bufferMonths)||3);
+const recentApp=useMemo(()=>recentActuals(syncedTransactions),[syncedTransactions]);
+const bufferTargetApp=(recentApp?recentApp.trueExp*PER_MONTH:entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0))*(Number(freedomMapCfg.bufferMonths)||3);
 const backupAgeDays=lastBackupAt?Math.floor((Date.now()-new Date(lastBackupAt).getTime())/DAY_MS):null;
 const showBackupBanner=(backupAgeDays==null||backupAgeDays>30)&&!(backupSnoozeUntil&&Date.now()<new Date(backupSnoozeUntil).getTime());
 const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances,upcomingPayments,accountMap:akahuAccountMap}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances,upcomingPayments,akahuAccountMap]);
