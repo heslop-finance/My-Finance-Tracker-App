@@ -3428,10 +3428,10 @@ const SEED=[
 const loadLS=(key,fallback)=>{try{const s=localStorage.getItem(key);return s?JSON.parse(s):fallback;}catch{return fallback;}};
 // Save to this browser. If it refuses (storage full) the old saved value stays, the app keeps running, and
 // "Storage full" shows until that key saves again.
-const unsavedKeys=new Set();
+const unsavedKeys=new Map(); // key → the value that couldn't be saved, so an export can still include it
 function saveLS(key,value){
 const before=unsavedKeys.size;
-try{localStorage.setItem(key,value);unsavedKeys.delete(key);}catch(err){unsavedKeys.add(key);console.warn(`Could not save ${key}: storage is full`);}
+try{localStorage.setItem(key,value);unsavedKeys.delete(key);}catch(err){unsavedKeys.set(key,value);console.warn(`Could not save ${key}: storage is full`);}
 if(unsavedKeys.size!==before)window.dispatchEvent(new Event('ledgerly-storage'));
 }
 // Access key for the bank functions. Deliberately not ft_-prefixed: backups export every ft_ key and
@@ -4470,6 +4470,7 @@ const handleAdd=()=>{if(!form.label||!form.amount||isNaN(Number(form.amount)))re
 function exportData(){
 const data={};
 Object.keys(localStorage).filter(k=>k.startsWith('ft_')).forEach(k=>{data[k]=localStorage.getItem(k);});
+unsavedKeys.forEach((v,k)=>{if(k.startsWith('ft_'))data[k]=v;});
 const backup={app:'Ledgerly',backupVersion:1,exportedAt:new Date().toISOString(),data};
 const blob=new Blob([JSON.stringify(backup)],{type:'application/json'});
 const url=URL.createObjectURL(blob);
