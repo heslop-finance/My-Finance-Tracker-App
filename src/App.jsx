@@ -441,7 +441,10 @@ return{annual:base.filter(e=>!ending.has(e.category)).reduce((s,e)=>s+periodAmt(
 }
 function accessibleContribution(transactions,entries,override){
 if(override!=null&&String(override).trim()!==''&&isFinite(Number(override)))return{annual:Math.max(0,Number(override)),source:'override'};
-if(transactions.length){const w=txWindowAnnual(transactions,t=>INVEST_CATS.has(t.ledgerlyCategory),180);if(w&&w.total>0)return{annual:w.annual,days:w.days,source:'transactions'};}
+if(transactions.length){
+const put=txWindowAnnual(transactions,t=>INVEST_CATS.has(t.ledgerlyCategory),365);
+if(put&&put.total>0){const out=txWindowAnnual(transactions,t=>t.ledgerlyType==='income'&&t.ledgerlyCategory==='Investment withdrawal',365);return{annual:Math.max(0,put.annual-out.annual),days:put.days,withdrawn:out.annual,source:'transactions'};}
+}
 return{annual:entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&INVEST_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,365),0),source:'budget'};
 }
 const realReturnOf=({nominalPct,feePct,taxDragPct,inflationPct})=>(1+nominalPct/100-feePct/100-taxDragPct/100)/(1+inflationPct/100)-1;
@@ -2772,7 +2775,7 @@ const rows=[
 {k:'Lifelong spending',v:`${fmtS(P.spend)}/yr`,note:[sp.source==='transactions'?`Based on ${sp.days} days of data`:'From your budget entries',billNote,sp.excluded>0?`Excludes ${fmtS(sp.excluded)}/yr that ends before FI (${plan.endingCategories.join(', ')})`:null].filter(Boolean).join(' · ')},
 ...(P.customTarget>0?[{k:'Custom target',v:fmtS(P.customTarget),note:'Overrides the calculated requirement'}]:[]),
 {k:atFreedom?'Accessible needed at Freedom date':'Accessible needed today',v:fmtS(atFreedom?atFreedom.need:(plan.needNow||0)),note:[atFreedom?`You'd have ${fmtS(res.accessible)} then`:null,plan.clearMortgage&&mortgagePortions.length?`Includes clearing the mortgage left then (${fmtS(P.mortgageAt(atFreedom?res.years:0))})`:null].filter(Boolean).join(' · ')||null},
-{k:'Accessible now',v:fmtS(accessibleNow),note:`+${fmtS(plan.contrib.annual)}/yr ${plan.contrib.source==='override'?'(your override)':plan.contrib.source==='transactions'?`(Investments, last ${plan.contrib.days} days)`:'(budget entries)'}`},
+{k:'Accessible now',v:fmtS(accessibleNow),note:`+${fmtS(plan.contrib.annual)}/yr ${plan.contrib.source==='override'?'(your override)':plan.contrib.source==='transactions'?`(Investments${plan.contrib.withdrawn>0?' less withdrawals':''}, last ${plan.contrib.days} days)`:'(budget entries)'}`},
 {k:'KiwiSaver at 65',v:`${fmtS(ksAt65)} vs ${fmtS(post65)}`,note:plan.ksAnnual>0?`Now ${fmtS(kiwisaverNow)} +${fmtS(plan.ksAnnual)}/yr until the Freedom date · ${fmtS(post65)} is the pot needed after ${P.superAge}`:`Now ${fmtS(kiwisaverNow)} · no contributions set — add your KiwiSaver details below`,warn:plan.ksAnnual<=0},
 ...(bridgeYears!=null?[{k:'Bridge years',v:`${fmtN(bridgeYears)} yrs`,note:bridgeYears>0?`Accessible money alone covers age ${fmtN(res.age)} to ${P.superAge}`:'Freedom date is after NZ Super age'}]:[]),
 {k:'Real return used',v:`${(plan.r*100).toFixed(2)}%`,note:`(1 + ${fmtN(plan.nominalPct)}% − ${plan.feePct.toFixed(2)}% fees − ${fmtN(plan.taxDragPct)}% tax) ÷ (1 + ${fmtN(plan.inflationPct)}%) − 1`},
