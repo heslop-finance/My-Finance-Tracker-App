@@ -413,11 +413,28 @@ const from=new Date(today);from.setDate(from.getDate()-windowDays);const fromKey
 const total=transactions.filter(t=>t.date>fromKey&&t.date<=todayStr&&isRepeating(t)&&filter(t)).reduce((s,t)=>s+Math.abs(t.amount),0);
 return{annual:total*365/days,days,total};
 }
-function lifelongSpending(transactions,entries,endingCats){
+const BILL_PER_YEAR={Weekly:52,Fortnightly:26,Monthly:12,Quarterly:4,Yearly:1};
+// Sinking funds that save for a repeating bill but are under a year old: their deposits so far say little
+// about a year, so use the bill's yearly cost. Funds for costs that end before FI don't matter here.
+function youngBillFunds(transactions,payments,accountMap,ending){
+const today=parseDt(todayStr),out=[];
+Object.entries(accountMap||{}).forEach(([id,cfg])=>{
+if(cfg.treat!=='sinking')return;
+const bills=(payments||[]).filter(p=>p.akahuAccountId===id&&BILL_PER_YEAR[p.recur]);if(!bills.length)return;
+const deposits=transactions.filter(t=>t.account===id&&t.isSinkingFundDeposit);if(!deposits.length)return;
+if(deposits.some(t=>ending.has(t.ledgerlyCategory)))return;
+const first=deposits.reduce((m,t)=>t.date<m?t.date:m,deposits[0].date);
+if(daysBetween(parseDt(first),today)>=365)return;
+out.push({id,name:cfg.name,yearly:bills.reduce((s,p)=>s+(Number(p.amount)||0)*BILL_PER_YEAR[p.recur],0)});
+});
+return out;
+}
+function lifelongSpending(transactions,entries,endingCats,payments=[],accountMap={}){
 const ending=new Set(endingCats);
 if(transactions.length){
-const keep=txWindowAnnual(transactions,t=>isSpendTx(t)&&!ending.has(t.ledgerlyCategory),365);
-if(keep&&keep.total>0){const ex=txWindowAnnual(transactions,t=>isSpendTx(t)&&ending.has(t.ledgerlyCategory),365);return{annual:keep.annual,excluded:ex.annual,days:keep.days,source:'transactions'};}
+const funds=youngBillFunds(transactions,payments,accountMap,ending);const byBill=new Set(funds.map(f=>f.id));
+const keep=txWindowAnnual(transactions,t=>isSpendTx(t)&&!ending.has(t.ledgerlyCategory)&&!(t.isSinkingFundDeposit&&byBill.has(t.account)),365);
+if(keep&&keep.total>0){const ex=txWindowAnnual(transactions,t=>isSpendTx(t)&&ending.has(t.ledgerlyCategory),365);return{annual:keep.annual+funds.reduce((s,f)=>s+f.yearly,0),excluded:ex.annual,days:keep.days,source:'transactions',billFunds:funds.map(f=>f.name)};}
 }
 const base=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category));
 return{annual:base.filter(e=>!ending.has(e.category)).reduce((s,e)=>s+periodAmt(e,365),0),excluded:base.filter(e=>ending.has(e.category)).reduce((s,e)=>s+periodAmt(e,365),0),days:null,source:'budget'};
@@ -474,9 +491,9 @@ return years=>{const d=new Date(today);d.setFullYear(d.getFullYear()+years);retu
 const cfgNum=(v,dflt)=>{if(v==null||String(v).trim()==='')return dflt;const n=Number(v);return isFinite(n)?n:dflt;};
 // The one text for a Freedom date, used by the Overview line and the monthly review.
 const freedomDateLabel=plan=>!plan||!plan.ready?null:plan.result.reached?`${plan.freedomYear} (age ${fmtN(plan.result.age)})`:'not reached at current rate';
-function buildFreedomPlan({assets,entries,transactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances=[]}){
+function buildFreedomPlan({assets,entries,transactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances=[],upcomingPayments=[],accountMap={}}){
 const endingCategories=retirementCfg.endingCategories??DEFAULT_ENDING_CATS;
-const spending=lifelongSpending(transactions,entries,endingCategories);
+const spending=lifelongSpending(transactions,entries,endingCategories,upcomingPayments,accountMap);
 const custom=retirementCfg.useCustomTarget&&Number(retirementCfg.customTarget)>0?Number(retirementCfg.customTarget):0;
 const nominalPct=cfgNum(retirementCfg.nominalReturn,7),inflationPct=cfgNum(retirementCfg.inflationRate,2.5),taxDragPct=cfgNum(retirementCfg.taxDragPct,1.4),feePct=weightedFeePct(assets);
 const r=realReturnOf({nominalPct,feePct,taxDragPct,inflationPct});
@@ -2348,7 +2365,7 @@ return(
 }
 
 // ── NET WORTH ─────────────────────────────────────────────────
-function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
+function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,upcomingPayments=[],akahuAccountMap={},displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
 const[editMode,setEditMode]=useState(false);
 const[hoverSnap,setHoverSnap]=useState(null);
 const[showRetirement,setShowRetirement]=useState(false);
@@ -2435,7 +2452,7 @@ done:freedomFundTotal>=amt,
 detail:`${fmt(freedomFundTotal)} of ${fmt(amt)} invested`,
 };
 });
-const plan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances]);
+const plan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances,upcomingPayments,accountMap:akahuAccountMap}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances,upcomingPayments,akahuAccountMap]);
 const accessibleNow=plan.p.accessible0,kiwisaverNow=plan.p.ks0;
 const thisYearNum=parseDt(todayStr).getFullYear();
 const freedomFreedomStage=plan.ready?[{
@@ -2747,11 +2764,12 @@ const fiIn={padding:'6px 10px',fontSize:13};
 const res=plan.result;const sp=plan.spending;const P=plan.p;
 const atFreedom=res&&res.reached?res.req:null;
 const ksAt65=atFreedom?atFreedom.K65:(plan.ready?fiRequirement({...P,age:P.age0,K:P.ks0}).K65:0);
+const names=sp.billFunds||[];const billNote=names.length?`${names.length>1?`${names.slice(0,-1).join(', ')} and ${names[names.length-1]}`:names[0]} use${names.length>1?'':'s'} their yearly cost`.replace('uses their','uses its'):null;
 const post65=P.wr>0?Math.max(0,P.spend-P.nzSuper-P.other)/P.wr:0;
 const bridgeYears=res&&res.reached?Math.max(0,P.superAge-res.age):null;
 const sooner=res&&res.reached&&plan.sens.reached?res.years-plan.sens.years:null;
 const rows=[
-{k:'Lifelong spending',v:`${fmtS(P.spend)}/yr`,note:[sp.source==='transactions'?`Based on ${sp.days} days of data`:'From your budget entries',sp.excluded>0?`Excludes ${fmtS(sp.excluded)}/yr that ends before FI (${plan.endingCategories.join(', ')})`:null].filter(Boolean).join(' · ')},
+{k:'Lifelong spending',v:`${fmtS(P.spend)}/yr`,note:[sp.source==='transactions'?`Based on ${sp.days} days of data`:'From your budget entries',billNote,sp.excluded>0?`Excludes ${fmtS(sp.excluded)}/yr that ends before FI (${plan.endingCategories.join(', ')})`:null].filter(Boolean).join(' · ')},
 ...(P.customTarget>0?[{k:'Custom target',v:fmtS(P.customTarget),note:'Overrides the calculated requirement'}]:[]),
 {k:atFreedom?'Accessible needed at Freedom date':'Accessible needed today',v:fmtS(atFreedom?atFreedom.need:(plan.needNow||0)),note:[atFreedom?`You'd have ${fmtS(res.accessible)} then`:null,plan.clearMortgage&&mortgagePortions.length?`Includes clearing the mortgage left then (${fmtS(P.mortgageAt(atFreedom?res.years:0))})`:null].filter(Boolean).join(' · ')||null},
 {k:'Accessible now',v:fmtS(accessibleNow),note:`+${fmtS(plan.contrib.annual)}/yr ${plan.contrib.source==='override'?'(your override)':plan.contrib.source==='transactions'?`(Investments, last ${plan.contrib.days} days)`:'(budget entries)'}`},
@@ -4260,7 +4278,7 @@ const emergencyFundTotalApp=assets.filter(a=>a.isEmergencyFund).reduce((s,a)=>s+
 const bufferTargetApp=entries.filter(e=>e.type==='expense'&&e.recur!=='One-off'&&!SAVINGS_CATS.has(e.category)).reduce((s,e)=>s+periodAmt(e,30.44),0)*(Number(freedomMapCfg.bufferMonths)||3);
 const backupAgeDays=lastBackupAt?Math.floor((Date.now()-new Date(lastBackupAt).getTime())/DAY_MS):null;
 const showBackupBanner=(backupAgeDays==null||backupAgeDays>30)&&!(backupSnoozeUntil&&Date.now()<new Date(backupSnoozeUntil).getTime());
-const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances]);
+const freedomPlan=useMemo(()=>buildFreedomPlan({assets,entries,transactions:syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances,upcomingPayments,accountMap:akahuAccountMap}),[assets,entries,syncedTransactions,freedomMapCfg,retirementCfg,kiwisaverCfg,mortgagePortions,mortgageLoanCfg,akahuBalances,upcomingPayments,akahuAccountMap]);
 const homeEquityBase=actualsMode&&hasActualData?actualIncome:totalIncome;
 const displayHomeEquityRate=homeEquityBase>0?displayHomeEquity/homeEquityBase*100:0;
 const combinedExpCategories=useMemo(()=>{const all=new Set([...expByCategory.map(([c])=>c),...actualByCategory.map(([c])=>c)]);return[...all].map(c=>({cat:c,budgetAmt:expByCategory.find(([x])=>x===c)?.[1]||0,actualAmt:actualByCategory.find(([x])=>x===c)?.[1]||0})).sort((a,b)=>b.actualAmt-a.actualAmt||b.budgetAmt-a.budgetAmt);},[expByCategory,actualByCategory]);
@@ -4707,7 +4725,7 @@ return(
 </>}
 
 {view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} freedomPlan={freedomPlan} assets={assets} liabilities={liabilities}/>}
-{view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
+{view==="networth"&&<NetWorthWidget assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} upcomingPayments={upcomingPayments} akahuAccountMap={akahuAccountMap} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
 {view==="goals"&&<GoalsWidget entries={entries} displayPeriod={displayPeriod} goals={goals} setGoals={setGoals} akahuBalances={akahuBalances}/>}
 
 </div>
