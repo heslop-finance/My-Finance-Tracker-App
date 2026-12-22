@@ -4136,7 +4136,7 @@ const liabilityAccountIds=new Set(liabilitiesNow.filter(l=>l.akahuAccountId&&!up
 const synced=applySync(remapTxRows(allTransactionsRef.current,txMap,accMap),txData.items,{updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds:deletedNow});
 if(Object.keys(accMap).length)setAccountSettings(prev=>remapAccountKeys(prev,accMap));
 if(Object.keys(txMap).length){const moveIds=prev=>[...new Set(prev.map(id=>txMap[id]||id))];setDeletedTxIds(moveIds);setBankCheckIgnored(moveIds);}
-setAkahuBalances(balData.items);
+setAkahuBalances(balData.items.map(({migratedFrom,...b})=>b));
 setAkahuAccountMap(updatedAccountMap);
 setGoals(prev=>prev.map(relink).map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.items||[]).find(a=>a.id===g.akahuAccountId);if(!bal||bal.balance==null)return g;return{...g,saved:Math.max(0,bal.balance)};}));
 setUpcomingPayments(prev=>prev.map(relink).map(p=>{if(!p.akahuAccountId)return p;const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(!bal||bal.balance==null)return p;return{...p,saved:Math.max(0,bal.balance)};}));
