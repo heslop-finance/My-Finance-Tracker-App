@@ -2481,7 +2481,7 @@ const msg=staleMessage(account,lastSynced);if(!msg)return null;
 return<div data-testid="stale-account" style={{fontSize:10,color:C.amber,marginTop:3,lineHeight:1.4}}>{msg} <a href="https://my.akahu.nz/connections" target="_blank" rel="noopener noreferrer" style={{color:C.amber}}>Reconnect in Akahu</a></div>;
 }
 // ── NET WORTH ─────────────────────────────────────────────────
-function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],lastSynced=null,syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,upcomingPayments=[],akahuAccountMap={},displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
+function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,setSnapshotSkipMonth=()=>{},akahuBalances=[],lastSynced=null,syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,upcomingPayments=[],akahuAccountMap={},displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
 const[editMode,setEditMode]=useState(false);
 const[hoverSnap,setHoverSnap]=useState(null);
 const[showRetirement,setShowRetirement]=useState(false);
@@ -2875,7 +2875,7 @@ return <g><rect x={tx} y={ty} width={100} height={40} rx={6} fill={C.card} strok
 <div style={{textAlign:'right'}}>
 <Mono color={s.netWorth>=0?C.green:C.red} size={12}>{s.netWorth>=0?'':'-'}{fmt(Math.abs(s.netWorth))}</Mono>
 </div>
-<button onClick={()=>{if(window.confirm(`Delete the snapshot from ${s.date}? This can't be undone.`))setSnapshots(prev=>prev.filter(x=>(x.id||x.date)!==(s.id||s.date)));}} style={{background:'none',border:'none',color:C.t5,cursor:'pointer',fontSize:14,justifySelf:'end'}}>×</button>
+<button onClick={()=>{if(window.confirm(`Delete the snapshot from ${s.date}? This can't be undone.`)){if(s.date.slice(0,7)===todayStr.slice(0,7))setSnapshotSkipMonth(todayStr.slice(0,7));setSnapshots(prev=>prev.filter(x=>(x.id||x.date)!==(s.id||s.date)));}}} style={{background:'none',border:'none',color:C.t5,cursor:'pointer',fontSize:14,justifySelf:'end'}}>×</button>
 </div>
 ))}
 </div>
@@ -4085,6 +4085,7 @@ return next;
 const[inflationHistory,setInflationHistory]=useState(()=>loadLS('ft_inflationHistory',{}));
 const[investmentMilestones,setInvestmentMilestones]=useState(()=>loadLS('ft_investmentMilestones',[]));
 const[networthSnapshots,setNetworthSnapshots]=useState(()=>loadLS('ft_networthSnapshots',[]));
+const[snapshotSkipMonth,setSnapshotSkipMonth]=useState(()=>loadLS('ft_snapshotSkipMonth',null)); // this month's snapshot was deleted: don't make it again
 const[budgetLimits,setBudgetLimits]=useState(()=>loadLS('ft_budgetLimits',{}));
 const[budgetEditing,setBudgetEditing]=useState(false);
 const[scenarioMode,setScenarioMode]=useState(false);
@@ -4115,6 +4116,7 @@ useEffect(()=>{localStorage.setItem('ft_retirementCfg',JSON.stringify(retirement
 useEffect(()=>{localStorage.setItem('ft_inflationHistory',JSON.stringify(inflationHistory));},[inflationHistory]);
 useEffect(()=>{localStorage.setItem('ft_investmentMilestones',JSON.stringify(investmentMilestones));},[investmentMilestones]);
 useEffect(()=>{localStorage.setItem('ft_networthSnapshots',JSON.stringify(networthSnapshots));},[networthSnapshots]);
+useEffect(()=>{if(snapshotSkipMonth)localStorage.setItem('ft_snapshotSkipMonth',JSON.stringify(snapshotSkipMonth));},[snapshotSkipMonth]);
 useEffect(()=>{localStorage.setItem('ft_budgetLimits',JSON.stringify(budgetLimits));},[budgetLimits]);
 useEffect(()=>{localStorage.setItem('ft_goals',JSON.stringify(goals));},[goals]);
 useEffect(()=>{localStorage.setItem('ft_upcomingPayments',JSON.stringify(upcomingPayments));},[upcomingPayments]);
@@ -4332,7 +4334,7 @@ const displayedTransactions=useMemo(()=>[...syncedTransactions].filter(t=>{if(t.
 // Auto monthly net worth snapshot
 useEffect(()=>{
 const thisMonth=todayStr.slice(0,7);
-if(networthSnapshots.some(s=>s.date.slice(0,7)===thisMonth))return;
+if(snapshotSkipMonth===thisMonth||networthSnapshots.some(s=>s.date.slice(0,7)===thisMonth))return;
 const bankTotal=sumBalances(unlinkedBankAccounts(akahuBalances,akahuAccountMap,assets,liabilities));
 const totalA=assets.reduce((s,a)=>s+num(a.value),0)+bankTotal;
 const totalL=liabilities.reduce((s,l)=>s+num(l.value),0);
@@ -4868,7 +4870,7 @@ return(
 </>}
 
 {view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} freedomPlan={freedomPlan} assets={assets} liabilities={liabilities}/>}
-{view==="networth"&&<NetWorthWidget lastSynced={lastSynced} assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} upcomingPayments={upcomingPayments} akahuAccountMap={akahuAccountMap} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
+{view==="networth"&&<NetWorthWidget lastSynced={lastSynced} assets={assets} setAssets={setAssets} liabilities={liabilities} setLiabilities={setLiabilities} snapshots={networthSnapshots} setSnapshots={setNetworthSnapshots} setSnapshotSkipMonth={setSnapshotSkipMonth} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} entries={entries} freedomMapCfg={freedomMapCfg} setFreedomMapCfg={setFreedomMapCfg} retirementCfg={retirementCfg} setRetirementCfg={setRetirementCfg} kiwisaverCfg={kiwisaverCfg} setKiwisaverCfg={setKiwisaverCfg} mortgagePortions={mortgagePortions} mortgageLoanCfg={mortgageLoanCfg} upcomingPayments={upcomingPayments} akahuAccountMap={akahuAccountMap} displayPeriod={displayPeriod} actualsMode={actualsMode} actualsOffset={actualsOffset} inflationHistory={inflationHistory} setInflationHistory={setInflationHistory} investmentMilestones={investmentMilestones} setInvestmentMilestones={setInvestmentMilestones}/>}
 {view==="goals"&&<GoalsWidget entries={entries} displayPeriod={displayPeriod} goals={goals} setGoals={setGoals} akahuBalances={akahuBalances}/>}
 
 </div>
