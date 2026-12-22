@@ -770,6 +770,34 @@ const StatCard=({label,value,color,sub,subColor=C.t4,note,bg=C.card,border=C.bor
 </div>
 );
 
+// ── MONEY KEPT ────────────────────────────────────────────────
+// Actuals Mode: income − spending, before savings and investments. The selected period is the real
+// figure; "usual" is the last six full pay cycles without rows marked "Doesn't repeat".
+function MoneyKeptCard({entries,recent,displayPeriod,title,kept,onPick}){
+const money=v=>`${v<0?'−':'+'}${fmt(v)}`,tone=v=>v<0?C.red:C.green,cents=v=>Math.round(v*100)/100;
+const usual=days=>recent?cents((recent.income-recent.trueExp)*days/14):null;
+const budget=days=>cents(entries.filter(e=>e.recur!=="One-off"&&!(e.type!=="income"&&SAVINGS_CATS.has(e.category))).reduce((s,e)=>s+(e.type==="income"?1:-1)*periodAmt(e,days),0));
+const main=PERIODS.find(p=>p.key===displayPeriod)||PERIODS[1];
+const real=kept==null?null:cents(kept),u=usual(main.days),b=budget(main.days);
+return(
+<div className="card" data-testid="money-kept">
+<div style={{fontSize:13,fontWeight:600,color:C.t2,marginBottom:14}}>Money kept <span style={{fontSize:11,color:C.t4}}>· tap to switch</span></div>
+<div className="cc active" style={{cursor:"default",padding:"16px 12px",marginBottom:8}}>
+<div style={{fontSize:11,color:C.green,fontWeight:700,marginBottom:6}}>{title}</div>
+{real==null?<div style={{fontSize:13,color:C.t3}}>No transactions in this period</div>:<Mono color={tone(real)} size={24}>{money(real)}</Mono>}
+<div style={{fontSize:11,color:C.t3,marginTop:6}}>{u==null?'usual: not enough data yet':<>usual <span style={{color:tone(u),whiteSpace:"nowrap"}}>{money(u)}</span></>} · budget <span style={{color:tone(b),whiteSpace:"nowrap"}}>{money(b)}</span></div>
+</div>
+<div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
+{PERIODS.filter(p=>p.key!==main.key).map(p=>{const v=usual(p.days);return(
+<div key={p.key} className="cc" onClick={()=>onPick(p.key)} style={{padding:"10px 4px"}}>
+<div style={{fontSize:9,color:C.t3,fontWeight:700,marginBottom:4,textTransform:"uppercase",letterSpacing:".05em"}}>{p.label}</div>
+{v==null?<div style={{fontSize:10,color:C.t4}}>not enough data yet</div>:<><Mono color={tone(v)} size={12}>{money(v)}</Mono><div style={{fontSize:10,color:C.t4,marginTop:2}}>avg</div></>}
+</div>);})}
+</div>
+</div>
+);
+}
+
 // ── HISTOGRAM ─────────────────────────────────────────────────
 function Histogram({entries,displayPeriod,actualsMode=false,syncedTransactions=[]}){
 const isYearly=displayPeriod==="yearly";
@@ -4569,7 +4597,7 @@ return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",
 {[
 {label:`${periodLabel} Income${isEstimate?" (est.)":""}`,value:fmt(displayIncomeFigure),color:C.green,scenario:scenarioMode&&!!scenarioDelta.income,sub:[displayKs.total>0?`+${fmt(displayKs.total)} KiwiSaver`:null,threePayMonth?"3-pay month":null].filter(Boolean).join(" · ")||undefined},
 {label:`${periodLabel} Outgoings${isEstimate?" (est.)":""}`,value:fmt(displayExpensesFigure),color:C.red,scenario:scenarioMode&&!!scenarioDelta.expenses,note:pace&&hasActualData?{text:`Day ${pace.day} of ${pace.length} · ${fmt(pace.spent)} spent (excl. savings) · usually ${fmt(pace.usual)} by now`,color:pace.color}:null},
-{label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:balanceTone==='good'?C.green:balanceTone==='warn'?C.amber:C.red,scenario:scenarioMode,highlight:true},
+{label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:balanceTone==='good'?C.green:balanceTone==='warn'?C.amber:C.red,scenario:scenarioMode,highlight:true,sub:"after savings and investing"},
 {label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low",note:savingsBackOut>0?{text:`came back out ${fmt(savingsBackOut)}`}:null},
 {label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:`${displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"}${kiwisaverCfg.enabled?" · incl. KiwiSaver":""}`},
 {label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:noRepaymentsMatched?undefined:`${fmt(displayHomeEquity)}${homeEquityIsEst?' est.':''}`,note:noRepaymentsMatched?{text:"No mortgage repayments matched: check portion links",color:C.amber}:null},
@@ -4582,7 +4610,7 @@ labelColor={c.scenario?C.purple:C.t3}/>
 </div>
 {freedomPlan.ready&&<div onClick={()=>setView("networth")} style={{fontSize:11,color:C.t3,marginTop:-12,marginBottom:20,cursor:"pointer"}}>Freedom date: <span style={{color:freedomPlan.result.reached?C.green:C.t3,fontWeight:600}}>{freedomDateLabel(freedomPlan)}</span> <span style={{color:C.t5}}>›</span></div>}
 
-<div className="card">
+{actualsMode&&syncedTransactions.length>0?<MoneyKeptCard entries={entries} recent={recentApp} displayPeriod={displayPeriod} title={`${actualsOffset===0?'This':'Last full'} ${PWORD[displayPeriod]}${actualsOffset===0?' so far':''}`} kept={hasActualData?actualIncome-actualTrueExp:null} onPick={k=>{captureChartsAnchor();setDisplayPeriod(k);}}/>:<div className="card">
 <div style={{fontSize:13,fontWeight:600,color:C.t2,marginBottom:14}}>Net balance across all periods <span style={{fontSize:11,color:C.t4}}>· tap to switch</span></div>
 <div className="hscroll">
 {PERIODS.map(p=>{let inc=0,exp=0;entries.filter(e=>e.recur!=="One-off").forEach(e=>{const a=periodAmt(e,p.days);if(e.type==="income")inc+=a;else exp+=a;});let bal=inc-exp;if(actualsMode&&hasActualData&&p.key===displayPeriod){bal=actualIncome-actualExpenses;}return(
@@ -4592,7 +4620,7 @@ labelColor={c.scenario?C.purple:C.t3}/>
 </div>
 );})}
 </div>
-</div>
+</div>}
 
 <div className="card" style={scenarioMode?{background:"rgba(167,139,250,.18)",border:`1px solid rgba(167,139,250,.5)`}:actualsMode?{background:"rgba(6,182,212,.06)",border:`1px solid rgba(6,182,212,.2)`}:{}}>
 <Row mb={14}><div style={{fontSize:14,fontWeight:600}}>Expense Ratio</div><div style={{background:`${displayStatusColor}22`,color:displayStatusColor,padding:"4px 12px",borderRadius:20,fontSize:12,fontWeight:700}}>{displayStatusLabel}</div></Row>
