@@ -4516,8 +4516,8 @@ return(
 
 <div style={{maxWidth:720,margin:"0 auto",padding:"20px 16px 0"}}>
 
-{view==="dashboard"&&<>
 {storageFull&&<div role="alert" style={{display:"flex",alignItems:"center",gap:8,background:"rgba(251,113,133,.08)",border:"1px solid rgba(251,113,133,.35)",borderRadius:10,padding:"7px 12px",marginBottom:10,fontSize:12,color:C.red}}><span style={{flex:1}}>Storage full: export a backup. Your latest changes aren't saved.</span><button onClick={exportData} className="rb">Export</button></div>}
+{view==="dashboard"&&<>
 {showBackupBanner&&<div style={{display:"flex",alignItems:"center",gap:8,background:"rgba(251,191,36,.08)",border:"1px solid rgba(251,191,36,.3)",borderRadius:10,padding:"7px 12px",marginBottom:10,fontSize:12}}>
 <button onClick={exportData} style={{flex:1,textAlign:"left",background:"none",border:"none",color:C.amber,cursor:"pointer",fontSize:12,fontFamily:F.sans,padding:0}}>{backupAgeDays==null?"No backup yet":`Last backup ${backupAgeDays} day${backupAgeDays===1?"":"s"} ago`} · <span style={{textDecoration:"underline"}}>Export now</span></button>
 <button onClick={()=>setBackupSnoozeUntil(new Date(Date.now()+7*DAY_MS).toISOString())} title="Remind me in 7 days" style={{background:"none",border:"none",color:C.t4,cursor:"pointer",fontSize:15,padding:0}}>×</button>
