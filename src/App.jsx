@@ -3351,16 +3351,19 @@ return rows;
 }
 // Special legs carry meaning of their own and are never removed as transfers; their partner is.
 const isSpecialLeg=t=>!!(t.isDebtRepayment||t.isSavingsDeposit||t.isSinkingFundDeposit||t.userEdited);
+// Both sides of a transfer are kept in storage. The side with no meaning of its own is hidden
+// (hiddenTransfer) and stays out of everything shown or counted; see visibleTransactions in App.
+const isPairedTransfer=t=>!!(t.hiddenTransfer||t.transferPartnerId);
 // Pair transfer legs (same amount, opposite sign, two own accounts, within 5 minutes).
-// Returns the ids to remove and, for debt repayments, the treat of the account that funded them.
-// userEdited legs are never removed.
+// Returns the ids to hide, who each leg paired with and, for debt repayments, the treat of the
+// account that funded them. userEdited legs are never hidden.
 function findTransferPairs(txns,updatedAccountMap){
-const removeIds=new Set(),paired=new Set(),funded={};
+const hideIds=new Set(),paired=new Set(),funded={},partner={};
 txns.forEach((a,ai)=>{
-if(paired.has(a.id)||!canBeTransferLeg(a)||isLinkedLeg(a))return;
+if(paired.has(a.id)||!canBeTransferLeg(a)||isLinkedLeg(a)||isPairedTransfer(a))return;
 let best=null,bestDiff=Infinity;
 txns.forEach((b,bi)=>{
-if(ai===bi||paired.has(b.id)||isLinkedLeg(b))return;
+if(ai===bi||paired.has(b.id)||isLinkedLeg(b)||isPairedTransfer(b))return;
 if(a.account===b.account)return;
 if(!canBeTransferLeg(b))return;
 const absAmountMatch=Math.abs(a.amount)===Math.abs(b.amount);
@@ -3370,24 +3373,50 @@ const timeDiff=Math.abs(new Date(a.timestamp||a.date)-new Date(b.timestamp||b.da
 if(absAmountMatch&&oppositeSign&&bothOwnAccounts&&timeDiff<=5*60*1000&&timeDiff<bestDiff){best=b;bestDiff=timeDiff;}
 });
 if(!best)return;
-paired.add(a.id);paired.add(best.id);
+paired.add(a.id);paired.add(best.id);partner[a.id]=best;partner[best.id]=a;
 const aSpecial=isSpecialLeg(a),bSpecial=isSpecialLeg(best);
 const treatOf=acc=>(updatedAccountMap[acc]||{}).treat||'transactions';
-if(aSpecial&&!bSpecial){if(a.isDebtRepayment)funded[a.id]=treatOf(best.account);removeIds.add(best.id);}
-else if(bSpecial&&!aSpecial){if(best.isDebtRepayment)funded[best.id]=treatOf(a.account);removeIds.add(a.id);}
-else[a,best].forEach(x=>{if(!x.userEdited)removeIds.add(x.id);});
+if(aSpecial&&!bSpecial){if(a.isDebtRepayment)funded[a.id]=treatOf(best.account);hideIds.add(best.id);}
+else if(bSpecial&&!aSpecial){if(best.isDebtRepayment)funded[best.id]=treatOf(a.account);hideIds.add(a.id);}
+else[a,best].forEach(x=>{if(!x.userEdited)hideIds.add(x.id);});
 });
-return{removeIds,funded};
+return{hideIds,funded,partner};
+}
+// Mark paired legs. isStored: rows already in the app; a stored leg with meaning of its own stays visible.
+function applyTransferPairs(txns,{hideIds,funded,partner},isStored=()=>false){
+return txns.map(t=>{
+const other=partner[t.id];if(!other)return t;
+const next={...t,transferPartnerId:other.id};
+if(hideIds.has(t.id)&&!(isStored(t)&&isSpecialLeg(t))){next.hiddenTransfer=true;next.transferAccount=other.account;}
+if(funded[t.id]&&!(isStored(t)&&t.fundedFromTreat))next.fundedFromTreat=funded[t.id];
+return next;
+});
+}
+// Money that left savings accounts for a non-savings account of yours, from the hidden transfer legs.
+function savingsWithdrawn(transactions,{start,end},accountMap){
+const a=dateKey(start),b=dateKey(end);const isSav=id=>(accountMap[id]||{}).treat==='savings';
+return transactions.filter(t=>t.hiddenTransfer&&t.amount<0&&t.date>=a&&t.date<=b&&isSav(t.account)&&!isSav(t.transferAccount)).reduce((s,t)=>s+Math.abs(t.amount),0);
 }
 const txFingerprint=t=>`${t.timestamp||t.date}|${Math.abs(t.amount)}|${t.description||''}`;
-function dedupeAndMatchTransfers(txns,updatedAccountMap){
-const{removeIds,funded}=findTransferPairs(txns,updatedAccountMap);
-const fingerprintSeen=new Set();
-return txns.filter(t=>!removeIds.has(t.id)).map(t=>funded[t.id]?{...t,fundedFromTreat:funded[t.id]}:t).filter(t=>{
-const key=txFingerprint(t);
-if(fingerprintSeen.has(key))return false;
-fingerprintSeen.add(key);return true;
-});
+// One sync, worked out in full from what's stored and what the bank returned. Pure: the same input
+// always gives the same rows. `added` is the rows that are new to the app and visible.
+function applySync(stored,items,{updatedAccountMap,liabilityAccountIds,categoryRules}){
+const newest=stored.reduce((m,t)=>t.date>m?t.date:m,'');
+const windowKey=newest?dateKey(new Date(parseDt(newest).getTime()-DAY_MS)):'';
+const incoming=items.map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
+const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
+const storedIds=new Set(stored.map(t=>t.id));const isStored=t=>storedIds.has(t.id);
+let rows=[...stored,...processed.filter(t=>!isStored(t))];
+// Sinking fund → loan repayments first, over everything stored plus the new batch.
+rows=applySinkingLoanLinks(rows,matchSinkingLoanPairs(rows));
+// Then transfers: recent stored legs plus the new ones, so a leg stored in an earlier sync can still
+// meet its partner.
+rows=applyTransferPairs(rows,findTransferPairs(rows.filter(t=>!isStored(t)||t.date>=windowKey),updatedAccountMap),isStored);
+// Drop a new row the bank sent twice under two ids. Hidden legs can share a fingerprint, so skip them.
+const returned=new Set(processed.map(t=>t.id));
+const seen=new Set(rows.filter(t=>isStored(t)&&returned.has(t.id)&&!t.hiddenTransfer).map(txFingerprint));
+rows=rows.filter(t=>{if(isStored(t)||t.hiddenTransfer)return true;const k=txFingerprint(t);if(seen.has(k))return false;seen.add(k);return true;});
+return{transactions:rows,added:rows.filter(t=>!isStored(t)&&!t.hiddenTransfer)};
 }
 
 // ── MONTHLY REVIEW ─────────────────────────────────────────────
@@ -3663,7 +3692,11 @@ const[tab,setTab]=useState(()=>loadLS('ft_tab',"income"));
 const[showPastOneOffs,setShowPastOneOffs]=useState(false);
 const[showIncomeSection,setShowIncomeSection]=useState(false);
 const[showExpenseSection,setShowExpenseSection]=useState(false);
-const[syncedTransactions,setSyncedTransactions]=useState(()=>AKAHU_ENABLED?loadLS('ft_transactions',[]):[]);
+// Everything stored, hidden transfer legs included. Only storage, sync and "came back out" use this;
+// every list, total, chart and rate uses syncedTransactions, the visible rows.
+const[allTransactions,setSyncedTransactions]=useState(()=>AKAHU_ENABLED?loadLS('ft_transactions',[]):[]);
+const syncedTransactions=useMemo(()=>allTransactions.filter(t=>!t.hiddenTransfer),[allTransactions]);
+const allTransactionsRef=useRef(allTransactions);allTransactionsRef.current=allTransactions;
 const[lastSynced,setLastSynced]=useState(()=>loadLS('ft_lastSynced',null));
 const[akahuBalances,setAkahuBalances]=useState(()=>AKAHU_ENABLED?loadLS('ft_akahuBalances',[]):[]);
 const[akahuAccountMap,setAkahuAccountMap]=useState(()=>loadLS('ft_akahuAccountMap',{}));
@@ -3751,7 +3784,7 @@ useEffect(()=>{localStorage.setItem('ft_goals',JSON.stringify(goals));},[goals])
 useEffect(()=>{localStorage.setItem('ft_upcomingPayments',JSON.stringify(upcomingPayments));},[upcomingPayments]);
 useEffect(()=>{localStorage.setItem('ft_displayPeriod',JSON.stringify(displayPeriod));},[displayPeriod]);
 // With Akahu off these two start empty, so saving them would wipe the stored bank data.
-useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_transactions',JSON.stringify(syncedTransactions));},[syncedTransactions]);
+useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_transactions',JSON.stringify(allTransactions));},[allTransactions]);
 useEffect(()=>{localStorage.setItem('ft_lastSynced',JSON.stringify(lastSynced));},[lastSynced]);
 useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_akahuBalances',JSON.stringify(akahuBalances));},[akahuBalances]);
 useEffect(()=>{localStorage.setItem('ft_akahuAccountMap',JSON.stringify(akahuAccountMap));},[akahuAccountMap]);
@@ -3809,15 +3842,15 @@ if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_sinkingloanpair'))return;
 localStorage.setItem('ft_migration_sinkingloanpair','1');
 setSyncedTransactions(prev=>{const links=matchSinkingLoanPairs(prev);console.log(`[migration] sinkingloanpair: linked ${links.length} repayment${links.length===1?'':'s'} to sinking-fund payouts`);return applySinkingLoanLinks(prev,links);});
 },[]);
-// One-off: transfers whose legs arrived in different syncs were never paired. Remove plain legs now.
+// One-off: transfers whose legs arrived in different syncs were never paired. Hide plain legs now.
 useEffect(()=>{
 if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_crosssyncpair'))return;
 localStorage.setItem('ft_migration_crosssyncpair','1');
 setSyncedTransactions(prev=>{
-const{removeIds,funded}=findTransferPairs(prev,akahuAccountMap);
-const drop=new Set(prev.filter(t=>removeIds.has(t.id)&&!isSpecialLeg(t)).map(t=>t.id));
-console.log(`[migration] crosssyncpair: removed ${drop.size} unpaired transfer leg${drop.size===1?'':'s'}`);
-return prev.filter(t=>!drop.has(t.id)).map(t=>funded[t.id]&&!t.fundedFromTreat?{...t,fundedFromTreat:funded[t.id]}:t);
+const pairs=findTransferPairs(prev,akahuAccountMap);
+const next=applyTransferPairs(prev,pairs,()=>true);
+console.log(`[migration] crosssyncpair: hid ${next.filter(t=>t.hiddenTransfer).length} transfer legs`);
+return next;
 });
 },[]);
 
@@ -3866,7 +3899,7 @@ if(!/^[\x20-\x7e]+$/.test(apiKey)){setKeyPrompt('wrong');return;} // can't be se
 setSyncing(true);
 const syncStart=Date.now();
 try{
-const mostRecent=syncedTransactions.length?syncedTransactions.reduce((latest,t)=>t.date>latest?t.date:latest,'2000-01-01'):null;
+const mostRecent=allTransactions.length?allTransactions.reduce((latest,t)=>t.date>latest?t.date:latest,'2000-01-01'):null;
 const startDate=mostRecent?new Date(mostRecent):null;
 if(startDate)startDate.setDate(startDate.getDate()-1);
 const startParam=startDate?`?start=${dateKey(startDate)}`:'';
@@ -3887,8 +3920,7 @@ const balData=await readSyncReply(balRes,'balances');
 if(balData.items.length===0)throw new SyncReplyError('no account balances came back');
 const updatedAccountMap=buildUpdatedAccountMap(akahuAccountMap,balData.items,liabilities,accountSettings);
 const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
-const incoming=txData.items.map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
-const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
+const synced=applySync(allTransactionsRef.current,txData.items,{updatedAccountMap,liabilityAccountIds,categoryRules});
 setAkahuBalances(balData.items);
 setAkahuAccountMap(updatedAccountMap);
 setGoals(prev=>prev.map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.items||[]).find(a=>a.id===g.akahuAccountId);if(!bal||bal.balance==null)return g;return{...g,saved:Math.max(0,bal.balance)};}));
@@ -3896,24 +3928,8 @@ setUpcomingPayments(prev=>prev.map(p=>{if(!p.akahuAccountId)return p;const bal=(
 setAssets(prev=>prev.map(a=>{if(!a.akahuAccountId)return a;const bal=(balData.items||[]).find(b=>b.id===a.akahuAccountId);if(!bal||bal.balance==null)return a;return{...a,value:Math.max(0,bal.balance)};}));
 setLiabilities(prev=>prev.map(l=>{if(!l.akahuAccountId)return l;const bal=(balData.items||[]).find(b=>b.id===l.akahuAccountId);if(!bal||bal.balance==null)return l;return{...l,value:Math.abs(bal.balance)};}));
 setMortgagePortions(prev=>prev.map(p=>{let next=p;if(p.akahuAccountId){const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(bal&&bal.balance!=null)next={...next,liveBalance:Math.abs(bal.balance)};}if((p.offsetAccountIds||[]).length)next={...next,offsetLiveBalance:offsetBalanceOf({offsetAccountIds:p.offsetAccountIds},balData.items||[])};return next;}));
+setSyncedTransactions(synced.transactions);
 const newTxsForPmt=[];
-const windowKey=startDate?dateKey(startDate):null;
-setSyncedTransactions(prev0=>{
-const existingIds=new Set(prev0.map(t=>t.id));
-const incoming0=processed.filter(t=>!existingIds.has(t.id));
-// Sinking fund → loan repayments first, over everything stored plus the new batch.
-const links=matchSinkingLoanPairs([...prev0,...incoming0]);
-const prev=applySinkingLoanLinks(prev0,links),incomingNew=applySinkingLoanLinks(incoming0,links);
-// Pair across syncs: stored legs from the fetch window plus the new ones, so a leg stored
-// in an earlier sync can still meet its partner. Stored special/userEdited legs are never removed.
-const storedWindow=prev.filter(t=>!windowKey||t.date>=windowKey);
-const{removeIds,funded}=findTransferPairs([...storedWindow,...incomingNew],updatedAccountMap);
-const kept=prev.filter(t=>!(removeIds.has(t.id)&&!isSpecialLeg(t))).map(t=>funded[t.id]&&!t.fundedFromTreat?{...t,fundedFromTreat:funded[t.id]}:t);
-const seen=new Set(processed.filter(t=>existingIds.has(t.id)).map(txFingerprint));
-const newTxs=incomingNew.filter(t=>!removeIds.has(t.id)).map(t=>funded[t.id]?{...t,fundedFromTreat:funded[t.id]}:t).filter(t=>{const k=txFingerprint(t);if(seen.has(k))return false;seen.add(k);return true;});
-newTxsForPmt.push(...newTxs);
-return [...kept,...newTxs];
-});
 if(newTxsForPmt.length>0){
 setUpcomingPayments(prev=>prev.map(p=>{
 const next=effectiveNextDue(p);
@@ -3978,6 +3994,7 @@ const actualIncome=actualRates?actualRates.income:0;
 const actualTrueExp=actualRates?actualRates.trueExpenses:0;
 const actualSavingsAmt=actualRates?actualRates.savings:0;
 const actualFreedomAmt=actualRates?actualRates.investments:0;
+const savingsBackOut=useMemo(()=>actualsMode?savingsWithdrawn(allTransactions,periodRange,akahuAccountMap):0,[actualsMode,allTransactions,periodRange,akahuAccountMap]);
 const actualExpenses=actualTrueExp+actualSavingsAmt+actualFreedomAmt;
 const ksActual=useMemo(()=>ksForPeriod(kiwisaverCfg,{actuals:true,txs:periodTransactions}),[kiwisaverCfg,periodTransactions]);
 const actualSavingsRate=actualRates?.savingsRate??0;
@@ -4139,7 +4156,7 @@ return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",
 {label:`${periodLabel} Income${isEstimate?" (est.)":""}`,value:fmt(displayIncomeFigure),color:C.green,scenario:scenarioMode&&!!scenarioDelta.income,sub:[displayKs.total>0?`+${fmt(displayKs.total)} KiwiSaver`:null,threePayMonth?"3-pay month":null].filter(Boolean).join(" · ")||undefined},
 {label:`${periodLabel} Outgoings${isEstimate?" (est.)":""}`,value:fmt(displayExpensesFigure),color:C.red,scenario:scenarioMode&&!!scenarioDelta.expenses,note:pace&&hasActualData?{text:`Day ${pace.day} of ${pace.length} · ${fmt(pace.spent)} spent · usually ${fmt(pace.usual)} by now`,color:pace.color}:null},
 {label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:balanceTone==='good'?C.green:balanceTone==='warn'?C.amber:C.red,scenario:scenarioMode,highlight:true},
-{label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low"},
+{label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low",note:savingsBackOut>0?{text:`came back out ${fmt(savingsBackOut)}`}:null},
 {label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:`${displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"}${kiwisaverCfg.enabled?" · incl. KiwiSaver":""}`},
 {label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:noRepaymentsMatched?undefined:fmt(displayHomeEquity),note:noRepaymentsMatched?{text:"No mortgage repayments matched: check portion links",color:C.amber}:null},
 ].map(c=>(
