@@ -169,25 +169,6 @@ if(!pp.total)return{...pp,total:0};
 const mult=actuals?txs.filter(isSalaryTx).length:periodAmt({amount:1,recur:KS_RECUR[cfg.payFrequency]||"Fortnightly"},pDays);
 return{employee:pp.employee*mult,employer:pp.employer*mult,govt:pp.govt*mult,total:pp.total*mult};
 }
-// ── Home equity: split stored mortgage repayments into interest and principal ──
-// interest = current balance × current rate ÷ 365 × days since that account's previous repayment (14 if none).
-function principalFromRepayments(transactions,portions,loanCfg){
-const byAccount={};
-portions.forEach(p=>{if(p.akahuAccountId)byAccount[p.akahuAccountId]=portionTodayState(p,loanCfg);});
-const out=[];
-const groups={};
-transactions.forEach(t=>{if(t.isDebtRepayment&&byAccount[t.account])(groups[t.account]=groups[t.account]||[]).push(t);});
-Object.entries(groups).forEach(([acc,txs])=>{
-const st=byAccount[acc];
-txs.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach((t,i,arr)=>{
-const days=i>0?Math.round((parseDt(t.date)-parseDt(arr[i-1].date))/86400000):14;
-const amount=Math.abs(t.amount);
-const interest=st.balance*(st.currentRate/100)/365*days;
-out.push({tx:t,date:t.date,account:acc,amount,days,interest,principal:Math.max(0,amount-interest)});
-});
-});
-return out;
-}
 const dayMatchesClamped=(d,start)=>{
 const lastDay=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
 return d.getDate()===Math.min(start.getDate(),lastDay);
@@ -509,31 +490,57 @@ const thisYear=parseDt(todayStr).getFullYear();
 return{...base,result,sens,needNow,freedomYear:result.reached?thisYear+result.years:null,coast:coastFI(p,cfgNum(freedomMapCfg.targetAge,0))};
 }
 
-// ── HOME EQUITY HISTORY ESTIMATES ──
-// Before a portion's stored repayments begin (earlier rows were deleted or never synced), estimate the
-// principal in each payment with the mortgage engine at the portion's actual repayment, then scale the
-// estimates so they add up to the principal actually repaid: original − live balance − stored principal.
-// Derived only; no transactions are created.
-function homeEquityEstimates(portions,loanCfg,transactions,repaymentSplits,akahuBalances=[]){
+// ── LOAN REPAYMENT HISTORY ──
+// Every repayment on each loan since it started, split into interest and principal. Walks the payment
+// dates in order with a running balance, so interest is on what was owing at the time, and never charges
+// one repayment more than one payment period. A payment date with no stored repayment (deleted, or never
+// synced) gets an estimate at the loan's usual repayment, marked est. For a loan with a live balance, the
+// estimates are scaled so all principal adds up to what has really been repaid. Creates no transactions.
+function loanRepaymentHistory(portions,loanCfg,transactions,akahuBalances=[]){
 const out=[];const start=parseDt(loanCfg.startDate),today=parseDt(todayStr);
 portions.forEach(p=>{
 const principal=Number(p.principal)||0;if(principal<=0)return;
 const st=portionTodayState(p,loanCfg,transactions,akahuBalances);
-if(!(st.repayment>0))return;
-const stored=p.akahuAccountId?repaymentSplits.filter(r=>r.account===p.akahuAccountId):[];
-const first=stored.length?parseDt(stored.reduce((m,r)=>r.date<m?r.date:m,stored[0].date)):null;
-const cutoff=first?new Date(first.getFullYear(),first.getMonth(),1):new Date(today.getTime()+DAY_MS); // estimate months before this
-if(cutoff<=start)return;
+const share=p.shareOfAccount!=null?Number(p.shareOfAccount)||1:1;
+const periodDays=PAY_FREQS[st.freq].days||31;
+const events=(p.akahuAccountId?transactions.filter(t=>t.isDebtRepayment&&t.account===p.akahuAccountId&&t.date>=loanCfg.startDate):[]).map(t=>({date:parseDt(t.date),amount:Math.abs(t.amount)*share,est:false}));
+if(st.repayment>0){
 let k=0;while(k<20000&&addPayPeriods(st.nextPaymentDate,st.freq,-(k+1))>start)k++; // first payment on the cadence after the start
-const firstPay=addPayPeriods(st.nextPaymentDate,st.freq,-k);
-const sched=runMortgageSchedule({balance:principal,annualRate:Number(p.annualRate)||0,repayment:st.repayment,freq:st.freq,firstPayment:firstPay,accrueFrom:start,endDate:st.endDate,atRefix:'keepRepayment',rateChanges:st.rateChanges,lumpSums:st.lumpSums});
-const est=sched.filter(e=>e.date<cutoff&&e.date<=today);
-const estTotal=est.reduce((a,e)=>a+e.principal+e.lump,0);
-const actual=Math.max(0,principal-st.balance-stored.reduce((a,r)=>a+r.principal,0));
-const f=estTotal>0?actual/estTotal:0;
-est.forEach(e=>out.push({date:dateKey(e.date),principal:(e.principal+e.lump)*f,portionId:p.id,account:p.akahuAccountId||null,est:true}));
+const taken=new Set();
+for(;k>=0;k--){
+const due=addPayPeriods(st.nextPaymentDate,st.freq,-k);if(due>today)break;
+let hit=-1;events.forEach((e,i)=>{if(e.est||taken.has(i))return;const gap=Math.abs(daysBetween(e.date,due));if(gap<=periodDays/2&&(hit<0||gap<Math.abs(daysBetween(events[hit].date,due))))hit=i;});
+if(hit>=0)taken.add(hit);else events.push({date:due,amount:st.repayment,est:true});
+}
+}
+st.lumpSums.filter(l=>l.date>=start&&l.date<=today).forEach(l=>{if(!events.some(e=>!e.est&&Math.abs(e.amount-l.amount)<0.01&&Math.abs(daysBetween(e.date,l.date))<=3))events.push({date:l.date,amount:l.amount,est:true});});
+events.sort((a,b)=>a.date-b.date);
+let bal=principal,prev=start;const rows=[];
+events.forEach(e=>{
+let rate=Number(p.annualRate)||0;st.rateChanges.forEach(rc=>{if(rc.date<e.date)rate=rc.rate;});
+const days=Math.min(periodDays,Math.max(0,daysBetween(prev,e.date)));
+const interest=Math.min(e.amount,bal*rate/100/365*days);
+const paid=Math.min(bal,e.amount-interest);bal-=paid;prev=e.date;
+rows.push({date:dateKey(e.date),account:p.akahuAccountId||null,portionId:p.id,amount:e.amount,interest,principal:paid,est:e.est});
+});
+if(p.akahuAccountId&&p.liveBalance!=null){
+const sum=est=>rows.filter(r=>r.est===est).reduce((a,r)=>a+r.principal,0);
+const estTotal=sum(true),f=estTotal>0?Math.max(0,principal-st.balance-sum(false))/estTotal:0;
+rows.forEach(r=>{if(r.est){r.principal*=f;r.interest=r.amount-r.principal;}});
+}
+out.push(...rows);
 });
 return out;
+}
+// Add a loan's earlier repayments from the bank. Only rows not already stored; each is paired with the
+// sinking-fund payout that made it, or else kept out of spending all the same.
+function addLoanHistory(stored,items,accounts){
+const have=new Set(stored.map(t=>t.id)),mine=new Set(accounts);
+const rows=items.filter(t=>mine.has(t.account)&&t.amount>0&&!have.has(t.id)).map(({migratedFrom,...t})=>({...t,date:localDateFromTimestamp(t.timestamp||t.date)||t.date,ledgerlyType:'expense',ledgerlyCategory:'Debt Repayment',isDebtRepayment:true,needsReview:false}))
+.filter(t=>!stored.some(s=>s.account===t.account&&s.amount===t.amount&&Math.abs(daysBetween(parseDt(s.date),parseDt(t.date)))<=3));
+if(!rows.length)return stored;
+const added=new Set(rows.map(t=>t.id));const all=[...stored,...rows];
+return applySinkingLoanLinks(all,matchSinkingLoanPairs(all)).map(t=>added.has(t.id)&&!t.linkedPayoutId?{...t,fundedFromTreat:'sinking',linkedPayoutId:'loan-history'}:t);
 }
 // ── RATES FOR ANY DATE RANGE (same filters as the Overview in Actuals mode) ──
 // The one definition of each rate. Freedom Rate counts KiwiSaver in the numerator and grosses up
@@ -1910,29 +1917,12 @@ const portionSchedules=useMemo(()=>portionStates.map(({id,state})=>({id,schedule
 const combinedBalanceToday=useMemo(()=>portionSchedules.reduce((s,ps)=>s+ps.startBalance,0),[portionSchedules]);
 const totalPrincipal=portions.reduce((s,p)=>s+(Number(p.principal)||0),0);
 const{totalInterest:combinedTotalInterest,paidOffDate:paidOff,repayment:combinedRepayment,yearsLeft}=useMemo(()=>aggregateSchedules(portionSchedules),[portionSchedules]);
-// Interest paid to date: linked Debt Repayments since loan start minus principal repaid.
-// Falls back per portion to the engine's past-schedule interest up to today when there is no
-// linked account or the linked history starts more than 45 days after the loan start.
+// Interest paid so far = repayments since the loans started − principal repaid.
 const interestPaid=useMemo(()=>{
-const startKey=loanCfg.startDate;const loanStart=parseDt(startKey);const today=parseDt(todayStr);
-let total=0,est=false;
-portions.forEach(p=>{
-const st=portionStates.find(x=>x.id===p.id)?.state;if(!st)return;
-const principal=Number(p.principal)||0;
-const reps=p.akahuAccountId?syncedTransactions.filter(t=>t.account===p.akahuAccountId&&t.ledgerlyCategory==='Debt Repayment'&&t.date>=startKey):[];
-const earliest=reps.reduce((m,t)=>!m||t.date<m?t.date:m,null);
-const hasHistory=!!earliest&&(parseDt(earliest)-loanStart)/DAY_MS<=45;
-if(hasHistory){
-const paid=reps.reduce((s2,t)=>s2+Math.abs(t.amount),0);
-total+=Math.max(0,paid-(principal-st.balance));
-}else{
-const past=st.pastSchedule.filter(e=>e.date<=today);
-total+=past.reduce((s2,e)=>s2+e.interest,0);
-if(past.length)est=true;
-}
-});
-return{amount:Math.max(0,total),est};
-},[portions,portionStates,syncedTransactions,loanCfg.startDate]);
+const history=loanRepaymentHistory(portions,loanCfg,syncedTransactions,akahuBalances);
+const paid=history.reduce((s,r)=>s+r.amount,0),repaid=portions.reduce((s,p)=>{const st=portionStates.find(x=>x.id===p.id)?.state;return s+(st?(Number(p.principal)||0)-st.balance:0);},0);
+return{amount:Math.max(0,paid-repaid),est:history.some(r=>r.est)};
+},[portions,portionStates,syncedTransactions,loanCfg,akahuBalances]);
 const interestPaidLabel=`${fmt(interestPaid.amount)} interest paid so far${interestPaid.est?" (est.)":""}`;
 const combinedLifeInterest=interestPaid.amount+combinedTotalInterest;
 const combinedTotalCost=totalPrincipal+combinedLifeInterest;
@@ -4117,6 +4107,19 @@ const ids=new Set(rows.map(t=>t.id));
 setDeletedTxIds(prev=>prev.filter(id=>!ids.has(id)));
 setSyncedTransactions(prev=>{const have=new Set(prev.map(t=>t.id));return[...prev,...rows.filter(t=>!have.has(t.id))];});
 }
+// Once: fetch the loans' repayments from when they started, to fill gaps in the history. Retries next sync if it fails.
+async function fetchLoanHistory(portions){
+if(localStorage.getItem('ft_migration_loanhistory'))return;
+const accounts=portions.map(p=>p.akahuAccountId).filter(Boolean);if(!accounts.length||!mortgageLoanCfg.startDate)return;
+try{
+const res=await fetch(`/.netlify/functions/akahu-transactions?start=${addDaysKey(mortgageLoanCfg.startDate,-1)}`,{headers:{'x-ledgerly-key':localStorage.getItem(API_KEY_LS)}});
+const{items}=await readSyncReply(res,'transactions');
+const mine=new Set(items.filter(t=>accounts.includes(t.account)).map(t=>t.id));
+setSyncedTransactions(prev=>addLoanHistory(prev,items,accounts));
+setDeletedTxIds(prev=>prev.filter(id=>!mine.has(id)));
+localStorage.setItem('ft_migration_loanhistory','1');
+}catch(err){console.error('Loan history not fetched, will try again:',err);}
+}
 async function handleSync(){
 if(!AKAHU_ENABLED)return;
 if(!localStorage.getItem(API_KEY_LS)){setKeyPrompt('missing');return;}
@@ -4148,6 +4151,7 @@ setUpcomingPayments(prev=>markBillsPaid(prev,synced.added));
 setLastSynced(new Date().toISOString());
 setSyncError(null);
 localStorage.setItem('ft_init','true');
+await fetchLoanHistory(mortgagePortions.map(relink));
 }catch(err){
 console.error('Sync failed:',err);
 setSyncError(syncErrorText(err));
@@ -4228,12 +4232,15 @@ const displayExpensesFigure=actualsMode&&hasActualData?actualExpenses:(scenarioM
 const displayBalance=actualsMode&&hasActualData?actualIncome-actualExpenses:(scenarioMode?scenarioBalance:balance);
 const displaySavingsRate=actualsMode&&hasActualData?actualSavingsRate:savingsRate;
 const displayFreedomRate=actualsMode&&hasActualData?actualFreedomRate:freedomRate;
-const repaymentSplits=useMemo(()=>principalFromRepayments(syncedTransactions,mortgagePortions,mortgageLoanCfg),[syncedTransactions,mortgagePortions,mortgageLoanCfg]);
-const heEstimates=useMemo(()=>homeEquityEstimates(mortgagePortions,mortgageLoanCfg,syncedTransactions,repaymentSplits,akahuBalances),[mortgagePortions,mortgageLoanCfg,syncedTransactions,repaymentSplits,akahuBalances]);
-const actualHomeEquity=useMemo(()=>{const start=dateKey(periodRange.start),end=dateKey(periodRange.end);return repaymentSplits.filter(r=>r.date>=start&&r.date<=end).reduce((s,r)=>s+r.principal,0);},[repaymentSplits,periodRange]);
+const repaymentHistory=useMemo(()=>loanRepaymentHistory(mortgagePortions,mortgageLoanCfg,syncedTransactions,akahuBalances),[mortgagePortions,mortgageLoanCfg,syncedTransactions,akahuBalances]);
+const repaymentSplits=useMemo(()=>repaymentHistory.filter(r=>!r.est),[repaymentHistory]);
+const heEstimates=useMemo(()=>repaymentHistory.filter(r=>r.est),[repaymentHistory]);
+const periodRepayments=useMemo(()=>{const start=dateKey(periodRange.start),end=dateKey(periodRange.end);return repaymentHistory.filter(r=>r.date>=start&&r.date<=end);},[repaymentHistory,periodRange]);
+const actualHomeEquity=periodRepayments.reduce((s,r)=>s+r.principal,0);
 const budgetHomeEquity=useMemo(()=>mortgagePortions.reduce((s,p)=>{const st=portionTodayState(p,mortgageLoanCfg,syncedTransactions,akahuBalances);if(!st.balance||!st.repayment)return s;return s+Math.max(0,repaymentPerPeriod(st.repayment,st.freq,displayPeriod)-st.balance*(st.currentRate/100)/365*pDays);},0),[mortgagePortions,mortgageLoanCfg,syncedTransactions,akahuBalances,displayPeriod,pDays]);
 const displayHomeEquity=actualsMode&&hasActualData?actualHomeEquity:budgetHomeEquity;
-const noRepaymentsMatched=actualsMode&&hasActualData&&mortgagePortions.length>0&&!repaymentSplits.some(r=>r.date>=dateKey(periodRange.start)&&r.date<=dateKey(periodRange.end));
+const noRepaymentsMatched=actualsMode&&hasActualData&&mortgagePortions.length>0&&!periodRepayments.length;
+const homeEquityIsEst=actualsMode&&hasActualData&&periodRepayments.some(r=>r.est);
 const reviewDate=(()=>{const t=parseDt(todayStr);return new Date(t.getFullYear(),t.getMonth()-1,1);})();
 const reviewKey=monthKeyOf(reviewDate);
 const reviewEntry=monthlyReviews.find(r=>r.month===reviewKey);
@@ -4359,7 +4366,7 @@ return <div key={key}><label style={{fontSize:10,color:C.purple,display:"block",
 {label:`Net Balance${isEstimate?" (est.)":""}`,value:(displayBalance<0?"−":"+")+fmt(Math.abs(displayBalance)),color:balanceTone==='good'?C.green:balanceTone==='warn'?C.amber:C.red,scenario:scenarioMode,highlight:true},
 {label:"Savings Rate",value:`${fmtN(displaySavingsRate)}%`,color:displaySavingsRate>=20?C.green:displaySavingsRate>=10?C.amber:C.red,sub:displaySavingsRate>=20?"On track":displaySavingsRate>=10?"Could be higher":"Low",note:savingsBackOut>0?{text:`came back out ${fmt(savingsBackOut)}`}:null},
 {label:"Freedom Rate",value:`${fmtN(displayFreedomRate)}%`,color:displayFreedomRate>=15?C.green:displayFreedomRate>=10?C.amber:C.red,sub:`${displayFreedomRate>=15?"Strong":displayFreedomRate>=10?"On track":"Build up"}${kiwisaverCfg.enabled?" · incl. KiwiSaver":""}`},
-{label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:noRepaymentsMatched?undefined:fmt(displayHomeEquity),note:noRepaymentsMatched?{text:"No mortgage repayments matched: check portion links",color:C.amber}:null},
+{label:"Home Equity",value:`${fmtN(displayHomeEquityRate)}%`,color:C.t1,sub:noRepaymentsMatched?undefined:`${fmt(displayHomeEquity)}${homeEquityIsEst?' est.':''}`,note:noRepaymentsMatched?{text:"No mortgage repayments matched: check portion links",color:C.amber}:null},
 ].map(c=>(
 <StatCard key={c.label} label={c.label} value={c.value} color={c.color} sub={c.sub} note={c.note}
 bg={c.scenario?"rgba(167,139,250,.2)":c.highlight?(balanceTone==="good"?"rgba(110,231,183,.08)":balanceTone==="warn"?"rgba(251,191,36,.08)":"rgba(251,113,133,.08)"):C.card}
