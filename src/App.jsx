@@ -3237,6 +3237,7 @@ const loadLS=(key,fallback)=>{try{const s=localStorage.getItem(key);return s?JSO
 // importing one clears them, so this name keeps the key out of backups and safe during an import.
 const API_KEY_LS='ledgerly_api_key';
 const AKAHU_ENABLED=localStorage.getItem('ft_akahu_enabled')==='true';
+const confirmAkahuOff=()=>window.confirm('Turn off bank sync? Your saved transactions are kept.');
 
 // ── AKAHU SYNC PROCESSING ─────────────────────────────────────
 const CATEGORY_MAP={'Food':'Groceries','Supermarkets and grocery stores':'Groceries','Restaurants and cafes':'Eating & Drinking Out','Fast food':'Eating & Drinking Out','Transport':'Transport','Fuel stations':'Transport','Public transport':'Transport','Parking':'Transport','Utilities':'Utilities','Insurance':'Insurance','Health':'Health','Medical':'Health','Hair and beauty':'Personal Care','Pharmacy':'Personal Care','Department stores':'Shopping','General merchandise':'Shopping','Home and garden retail':'Shopping','Gyms and fitness':'Sports & Leisure','Sport and recreation':'Sports & Leisure','Entertainment':'Entertainment','Pet stores':'Pet Care','Veterinary':'Pet Care','Hardware and garden':'Garden & Home','Charities and donations':'Gifts & Donations','Gifts':'Gifts & Donations','Clothing':'Clothing','Education':'Other','Government':'Other','Rates':'Rates','Subscriptions':'Subscriptions','Travel':'Travel','Airlines':'Travel','Hotels and accommodation':'Travel','Car rental':'Travel','Vehicle maintenance':'Car & Maintenance','Automotive':'Car & Maintenance','Fines and penalties':'Fines','Government charges':'Fines'};
@@ -3740,9 +3741,10 @@ useEffect(()=>{localStorage.setItem('ft_budgetLimits',JSON.stringify(budgetLimit
 useEffect(()=>{localStorage.setItem('ft_goals',JSON.stringify(goals));},[goals]);
 useEffect(()=>{localStorage.setItem('ft_upcomingPayments',JSON.stringify(upcomingPayments));},[upcomingPayments]);
 useEffect(()=>{localStorage.setItem('ft_displayPeriod',JSON.stringify(displayPeriod));},[displayPeriod]);
-useEffect(()=>{localStorage.setItem('ft_transactions',JSON.stringify(syncedTransactions));},[syncedTransactions]);
+// With Akahu off these two start empty, so saving them would wipe the stored bank data.
+useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_transactions',JSON.stringify(syncedTransactions));},[syncedTransactions]);
 useEffect(()=>{localStorage.setItem('ft_lastSynced',JSON.stringify(lastSynced));},[lastSynced]);
-useEffect(()=>{localStorage.setItem('ft_akahuBalances',JSON.stringify(akahuBalances));},[akahuBalances]);
+useEffect(()=>{if(AKAHU_ENABLED)localStorage.setItem('ft_akahuBalances',JSON.stringify(akahuBalances));},[akahuBalances]);
 useEffect(()=>{localStorage.setItem('ft_akahuAccountMap',JSON.stringify(akahuAccountMap));},[akahuAccountMap]);
 useEffect(()=>{localStorage.setItem('ft_accountSettings',JSON.stringify(accountSettings));},[accountSettings]);
 useEffect(()=>{localStorage.setItem('ft_categoryRules',JSON.stringify(categoryRules));},[categoryRules]);
@@ -3760,14 +3762,16 @@ const delta=newTop-chartsAnchor.current;
 if(Math.abs(delta)>1)window.scrollBy({top:delta,behavior:'instant'});
 chartsAnchor.current=null;
 },[displayPeriod,allTime,actualsMode]);
-useEffect(()=>{const params=new URLSearchParams(window.location.search);if(params.get('akahu')==='enable'){localStorage.setItem('ft_akahu_enabled','true');window.location.href=window.location.pathname;}if(params.get('akahu')==='disable'){localStorage.removeItem('ft_akahu_enabled');window.location.href=window.location.pathname;}},[]);
+useEffect(()=>{const params=new URLSearchParams(window.location.search);if(params.get('akahu')==='enable'){localStorage.setItem('ft_akahu_enabled','true');window.location.href=window.location.pathname;}if(params.get('akahu')==='disable'){if(AKAHU_ENABLED&&!confirmAkahuOff()){window.history.replaceState(null,'',window.location.pathname);return;}localStorage.removeItem('ft_akahu_enabled');window.location.href=window.location.pathname;}},[]);
 useEffect(()=>{if(!AKAHU_ENABLED)return;if(!lastSynced){handleSync();return;}const hoursSinceSync=(Date.now()-new Date(lastSynced).getTime())/(1000*60*60);if(hoursSinceSync>=6){handleSync();}},[]);
-useEffect(()=>{if(localStorage.getItem('ft_migration_interestcredit'))return;localStorage.setItem('ft_migration_interestcredit','1');const patterns=['GROSS CR INTEREST','INTEREST CREDIT','CR INTEREST'];setSyncedTransactions(prev=>prev.map(t=>{const desc=(t.description||'').toUpperCase();if(patterns.some(p=>desc.includes(p))){return{...t,amount:Math.abs(t.amount),ledgerlyType:'income',ledgerlyCategory:'Investment Returns',needsReview:false};}return t;}));},[]);
+// The one-off transaction migrations below wait until Akahu is on; run on the empty list they would
+// mark themselves done without touching the stored transactions.
+useEffect(()=>{if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_interestcredit'))return;localStorage.setItem('ft_migration_interestcredit','1');const patterns=['GROSS CR INTEREST','INTEREST CREDIT','CR INTEREST'];setSyncedTransactions(prev=>prev.map(t=>{const desc=(t.description||'').toUpperCase();if(patterns.some(p=>desc.includes(p))){return{...t,amount:Math.abs(t.amount),ledgerlyType:'income',ledgerlyCategory:'Investment Returns',needsReview:false};}return t;}));},[]);
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Food'||t.ledgerlyCategory==='Food & Drink'?{...t,ledgerlyCategory:'Groceries'}:t));},[]);
 useEffect(()=>{setEntries(prev=>prev.map(e=>e.category==='Food'?{...e,category:'Groceries'}:e));},[]);
 useEffect(()=>{setSyncedTransactions(prev=>prev.map(t=>t.ledgerlyCategory==='Dining Out'?{...t,ledgerlyCategory:'Eating & Drinking Out'}:t));setEntries(prev=>prev.map(e=>e.category==='Dining Out'?{...e,category:'Eating & Drinking Out'}:e));},[]);
 useEffect(()=>{
-if(localStorage.getItem('ft_migration_debtrepay'))return;
+if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_debtrepay'))return;
 const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId).map(l=>l.akahuAccountId));
 setSyncedTransactions(prev=>{
 const migrated=prev.map(t=>liabilityAccountIds.has(t.account)&&t.amount>0&&t.ledgerlyType==='income'?{...t,ledgerlyCategory:'Debt Repayment',ledgerlyType:'expense',isDebtRepayment:true,needsReview:false}:t);
@@ -3792,13 +3796,13 @@ localStorage.setItem('ft_migration_debtrepay','true');
 useEffect(()=>{const rows=diagnoseLoanRepayments(syncedTransactions,akahuAccountMap,'2026-12-03');if(rows&&rows.length){console.groupCollapsed(`[diagnostic] 3 Dec 2026 loan repayments: ${rows.length}`);rows.forEach(r=>{console.log('repayment',r.repayment);console.log('payout',r.payout);console.log('old matcher:',r.reasons.join('; '));});console.groupEnd();}},[]);
 // One-off: pair sinking-fund payouts with the loan repayments they made.
 useEffect(()=>{
-if(localStorage.getItem('ft_migration_sinkingloanpair'))return;
+if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_sinkingloanpair'))return;
 localStorage.setItem('ft_migration_sinkingloanpair','1');
 setSyncedTransactions(prev=>{const links=matchSinkingLoanPairs(prev);console.log(`[migration] sinkingloanpair: linked ${links.length} repayment${links.length===1?'':'s'} to sinking-fund payouts`);return applySinkingLoanLinks(prev,links);});
 },[]);
 // One-off: transfers whose legs arrived in different syncs were never paired. Remove plain legs now.
 useEffect(()=>{
-if(localStorage.getItem('ft_migration_crosssyncpair'))return;
+if(!AKAHU_ENABLED||localStorage.getItem('ft_migration_crosssyncpair'))return;
 localStorage.setItem('ft_migration_crosssyncpair','1');
 setSyncedTransactions(prev=>{
 const{removeIds,funded}=findTransferPairs(prev,akahuAccountMap);
@@ -4069,7 +4073,7 @@ return(
 {keyPrompt&&<SyncKeyForm key={keyPrompt} wrong={keyPrompt==='wrong'} onSave={k=>{localStorage.setItem(API_KEY_LS,k);setKeyPrompt(null);handleSync();}} onCancel={()=>{setKeyPrompt(null);setSyncError('Not synced: the bank sync key is needed.');}}/>}
 <div style={{background:"linear-gradient(180deg,#0f172a 0%,#0a0f1e 100%)",borderBottom:`1px solid ${C.border}`,padding:"14px 24px 12px",paddingTop:'env(safe-area-inset-top)',position:"sticky",top:0,zIndex:50}}>
 <div style={{maxWidth:720,margin:"0 auto"}}>
-<div style={{fontFamily:"'DM Serif Display',serif",fontSize:26,letterSpacing:"-0.5px",marginBottom:12}} onClick={()=>{setHeaderTapCount(prev=>{const next=prev+1;clearTimeout(headerTapTimer.current);if(next>=5){const enabled=localStorage.getItem('ft_akahu_enabled')==='true';if(enabled){localStorage.removeItem('ft_akahu_enabled');alert('Akahu sync disabled. Reloading...');}else{localStorage.setItem('ft_akahu_enabled','true');alert('Akahu sync enabled. Reloading...');}window.location.reload();return 0;}headerTapTimer.current=setTimeout(()=>setHeaderTapCount(0),1500);return next;});}}>Ledgerly</div>
+<div style={{fontFamily:"'DM Serif Display',serif",fontSize:26,letterSpacing:"-0.5px",marginBottom:12}} onClick={()=>{setHeaderTapCount(prev=>{const next=prev+1;clearTimeout(headerTapTimer.current);if(next>=5){const enabled=localStorage.getItem('ft_akahu_enabled')==='true';if(enabled){if(!confirmAkahuOff())return 0;localStorage.removeItem('ft_akahu_enabled');alert('Akahu sync disabled. Reloading...');}else{localStorage.setItem('ft_akahu_enabled','true');alert('Akahu sync enabled. Reloading...');}window.location.reload();return 0;}headerTapTimer.current=setTimeout(()=>setHeaderTapCount(0),1500);return next;});}}>Ledgerly</div>
 <div style={{display:"flex",gap:4,alignItems:"center"}}>
 {[{key:"weekly",label:"W"},{key:"fortnightly",label:"Fn"},{key:"monthly",label:"M"},{key:"yearly",label:"Y"}].map(p=><button key={p.key} onClick={()=>{captureChartsAnchor();setDisplayPeriod(p.key);setAllTime(false);}} style={{border:`1px solid ${displayPeriod===p.key&&!allTime?C.green:C.border}`,borderRadius:8,padding:"5px 10px",fontSize:12,fontWeight:700,cursor:"pointer",background:displayPeriod===p.key&&!allTime?"rgba(110,231,183,.1)":"none",color:displayPeriod===p.key&&!allTime?C.green:C.t3,whiteSpace:"nowrap"}}>{p.label}</button>)}
 </div>
@@ -4422,6 +4426,7 @@ return(
 )}
 </>
 )}
+</>}
 <div style={{marginTop:24,paddingTop:20,borderTop:`1px solid ${C.border}`}}>
 <div style={{fontSize:11,color:C.t4,fontWeight:700,textTransform:'uppercase',letterSpacing:'.08em',marginBottom:4}}>Backup</div>
 <div style={{fontSize:10,color:C.t5,marginBottom:10,lineHeight:1.5}}>All your data lives on this device only. Export a copy regularly — if you clear your browser data or lose this phone, there is no other copy.</div>
@@ -4437,7 +4442,7 @@ Import backup
 </button>
 </div>
 </div>
-{(()=>{
+{AKAHU_ENABLED&&(()=>{
 void lastSynced;void syncedTransactions;
 const storageUsed=Object.keys(localStorage).filter(key=>key.startsWith('ft_')).reduce((total,key)=>{const item=localStorage.getItem(key);return total+(item?new Blob([item]).size:0);},0);
 const storageMB=(storageUsed/(1024*1024)).toFixed(1);
@@ -4451,7 +4456,6 @@ return(
 </div>
 );
 })()}
-</>}
 </>}
 
 {view==="mortgage"&&<MortgageWidget loanCfg={mortgageLoanCfg} setLoanCfg={setMortgageLoanCfg} portions={mortgagePortions} setPortions={setMortgagePortions} displayPeriod={displayPeriod} akahuBalances={akahuBalances} syncedTransactions={syncedTransactions} freedomPlan={freedomPlan} assets={assets} liabilities={liabilities}/>}
