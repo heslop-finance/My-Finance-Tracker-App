@@ -46,7 +46,8 @@ exports.handler = async (event) => {
       merchant: t.merchant?.name || null,
       description: t.description,
       akahuCategory: t.category?.groups?.personal_finance?.name || null,
-      type: t.type || null
+      type: t.type || null,
+      ...(t._migrated ? { migratedFrom: t._migrated } : {})
     }));
 
     return reply(200, { items: stripped });

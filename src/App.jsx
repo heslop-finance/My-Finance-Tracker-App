@@ -3426,6 +3426,23 @@ const a=dateKey(start),b=dateKey(end);const isSav=id=>(accountMap[id]||{}).treat
 return transactions.filter(t=>t.hiddenTransfer&&t.amount<0&&t.date>=a&&t.date<=b&&isSav(t.account)&&!isSav(t.transferAccount)).reduce((s,t)=>s+Math.abs(t.amount),0);
 }
 const txFingerprint=t=>`${t.timestamp||t.date}|${Math.abs(t.amount)}|${t.description||''}`;
+// ── MIGRATED IDS ──
+// When a bank moves to official open banking, Akahu issues new ids and gives the old one as migratedFrom.
+const migratedIdMap=items=>Object.fromEntries((items||[]).filter(x=>x.migratedFrom&&x.migratedFrom!==x.id).map(x=>[x.migratedFrom,x.id]));
+// One stored item (goal, bill, asset, liability, mortgage portion) with its account links moved to new ids.
+function remapAccountLinks(o,accMap){
+let next=o;
+if(accMap[o.akahuAccountId])next={...next,akahuAccountId:accMap[o.akahuAccountId]};
+if((o.offsetAccountIds||[]).some(id=>accMap[id]))next={...next,offsetAccountIds:[...new Set(o.offsetAccountIds.map(id=>accMap[id]||id))]};
+return next;
+}
+// An object keyed by account id (account map, account settings). Settings already on the new id win.
+function remapAccountKeys(obj,accMap){
+if(!Object.keys(obj).some(k=>accMap[k]))return obj;
+const out={};
+Object.entries(obj).forEach(([k,v])=>{if(!accMap[k])out[k]={...(out[k]||{}),...v};else out[accMap[k]]={...v,...(out[accMap[k]]||{})};});
+return out;
+}
 // ── ONE SYNC ──
 // Banks change transactions for a while after they first appear, so each sync re-reads this many days.
 const LOOKBACK_DAYS=14;
@@ -3450,7 +3467,7 @@ function applySync(stored,items,{updatedAccountMap,liabilityAccountIds,categoryR
 const newest=stored.reduce((m,t)=>t.date>m?t.date:m,'');
 const windowKey=newest?addDaysKey(newest,-LOOKBACK_DAYS):'';
 const deleted=new Set(deletedIds);
-const incoming=items.filter(t=>!deleted.has(t.id)).map(t=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
+const incoming=items.filter(t=>!deleted.has(t.id)).map(({migratedFrom,...t})=>{const localDate=localDateFromTimestamp(t.timestamp||t.date);return localDate?{...t,date:localDate}:t;});
 const processed=incoming.map(t=>categorizeTransaction(t,{updatedAccountMap,liabilityAccountIds,categoryRules})).filter(Boolean);
 const returnedIds=new Set(items.map(t=>t.id)),returnedAccounts=new Set(items.map(t=>t.account));
 let base=stored;
@@ -3998,16 +4015,21 @@ return;
 const txData=await readSyncReply(txRes,'transactions');
 const balData=await readSyncReply(balRes,'balances');
 if(balData.items.length===0)throw new SyncReplyError('no account balances came back');
-const updatedAccountMap=buildUpdatedAccountMap(akahuAccountMap,balData.items,liabilities,accountSettings);
-const liabilityAccountIds=new Set(liabilities.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
-const synced=applySync(allTransactionsRef.current,txData.items,{updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds:deletedTxIds});
+// Ids that changed when a bank moved to official open banking: move everything stored to the new ones first.
+const accMap=migratedIdMap(balData.items),txMap=migratedIdMap(txData.items);const relink=o=>remapAccountLinks(o,accMap);
+const settingsNow=remapAccountKeys(accountSettings,accMap),liabilitiesNow=liabilities.map(relink),deletedNow=deletedTxIds.map(id=>txMap[id]||id);
+const updatedAccountMap=buildUpdatedAccountMap(remapAccountKeys(akahuAccountMap,accMap),balData.items,liabilitiesNow,settingsNow);
+const liabilityAccountIds=new Set(liabilitiesNow.filter(l=>l.akahuAccountId&&!updatedAccountMap[l.akahuAccountId]?.hasRule).map(l=>l.akahuAccountId));
+const synced=applySync(remapTxRows(allTransactionsRef.current,txMap,accMap),txData.items,{updatedAccountMap,liabilityAccountIds,categoryRules,deletedIds:deletedNow});
+if(Object.keys(accMap).length)setAccountSettings(prev=>remapAccountKeys(prev,accMap));
+if(Object.keys(txMap).length)setDeletedTxIds(prev=>[...new Set(prev.map(id=>txMap[id]||id))]);
 setAkahuBalances(balData.items);
 setAkahuAccountMap(updatedAccountMap);
-setGoals(prev=>prev.map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.items||[]).find(a=>a.id===g.akahuAccountId);if(!bal||bal.balance==null)return g;return{...g,saved:Math.max(0,bal.balance)};}));
-setUpcomingPayments(prev=>prev.map(p=>{if(!p.akahuAccountId)return p;const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(!bal||bal.balance==null)return p;return{...p,saved:Math.max(0,bal.balance)};}));
-setAssets(prev=>prev.map(a=>{if(!a.akahuAccountId)return a;const bal=(balData.items||[]).find(b=>b.id===a.akahuAccountId);if(!bal||bal.balance==null)return a;return{...a,value:Math.max(0,bal.balance)};}));
-setLiabilities(prev=>prev.map(l=>{if(!l.akahuAccountId)return l;const bal=(balData.items||[]).find(b=>b.id===l.akahuAccountId);if(!bal||bal.balance==null)return l;return{...l,value:Math.abs(bal.balance)};}));
-setMortgagePortions(prev=>prev.map(p=>{let next=p;if(p.akahuAccountId){const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(bal&&bal.balance!=null)next={...next,liveBalance:Math.abs(bal.balance)};}if((p.offsetAccountIds||[]).length)next={...next,offsetLiveBalance:offsetBalanceOf({offsetAccountIds:p.offsetAccountIds},balData.items||[])};return next;}));
+setGoals(prev=>prev.map(relink).map(g=>{if(!g.akahuAccountId)return g;const bal=(balData.items||[]).find(a=>a.id===g.akahuAccountId);if(!bal||bal.balance==null)return g;return{...g,saved:Math.max(0,bal.balance)};}));
+setUpcomingPayments(prev=>prev.map(relink).map(p=>{if(!p.akahuAccountId)return p;const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(!bal||bal.balance==null)return p;return{...p,saved:Math.max(0,bal.balance)};}));
+setAssets(prev=>prev.map(relink).map(a=>{if(!a.akahuAccountId)return a;const bal=(balData.items||[]).find(b=>b.id===a.akahuAccountId);if(!bal||bal.balance==null)return a;return{...a,value:Math.max(0,bal.balance)};}));
+setLiabilities(prev=>prev.map(relink).map(l=>{if(!l.akahuAccountId)return l;const bal=(balData.items||[]).find(b=>b.id===l.akahuAccountId);if(!bal||bal.balance==null)return l;return{...l,value:Math.abs(bal.balance)};}));
+setMortgagePortions(prev=>prev.map(relink).map(p=>{let next=p;if(p.akahuAccountId){const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(bal&&bal.balance!=null)next={...next,liveBalance:Math.abs(bal.balance)};}if((p.offsetAccountIds||[]).length)next={...next,offsetLiveBalance:offsetBalanceOf({offsetAccountIds:p.offsetAccountIds},balData.items||[])};return next;}));
 setSyncedTransactions(synced.transactions);
 setUpcomingPayments(prev=>markBillsPaid(prev,synced.added));
 setLastSynced(new Date().toISOString());

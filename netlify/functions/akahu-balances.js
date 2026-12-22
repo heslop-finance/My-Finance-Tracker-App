@@ -12,6 +12,8 @@ exports.handler = async (event) => {
     balance: a.balance?.current,
     type: a.type,
     connection: a.connection?.name,
+    // The id this account had before its bank moved to official open banking.
+    ...(a._migrated ? { migratedFrom: a._migrated } : {}),
   });
 
   try {
