@@ -1356,6 +1356,33 @@ function nextDueFromEntry(entry){
 if(!entry.startDate||entry.recur==='One-off'||entry.recur==='Variable')return null;
 return occurrenceOnOrAfter(entry.startDate,entry.recur,todayStr);
 }
+// Mark bills paid from transactions that are new to the app. A transaction matches a bill's due date
+// within 5 days and 10% of its amount. One transaction pays at most one bill, one time: the due date
+// moves past the instalment it paid, so the same payment can't move it again.
+function markBillsPaid(payments,added){
+const txs=added.filter(t=>t.ledgerlyType==='expense'&&!t.hiddenTransfer&&!t.isSinkingFundDeposit&&!t.isSavingsDeposit&&!t.linkedPayoutId);
+const cands=[];
+txs.forEach(t=>payments.forEach(p=>{
+const amount=Number(p.amount)||0;if(!(amount>0)||!p.dueDate)return;
+const amtDiff=Math.abs(Math.abs(t.amount)-amount)/amount;if(amtDiff>0.1)return;
+const anchor=p.anchorDate||p.dueDate;const td=parseDt(t.date);const gap=o=>Math.abs(daysBetween(parseDt(o),td));
+let due=null;
+if(p.recur==='One-off')due=p.dueDate;
+else for(let n=0;n<20000;n++){const o=nthOccurrence(anchor,p.recur,n);if(daysBetween(td,parseDt(o))>5)break;if(o>=p.dueDate&&(due==null||gap(o)<gap(due)))due=o;}
+if(due==null||gap(due)>5)return;
+cands.push({t,p,due,days:gap(due),amtDiff,linked:!!p.akahuAccountId&&p.akahuAccountId===t.account});
+}));
+cands.sort((a,b)=>(b.linked-a.linked)||a.amtDiff-b.amtDiff||a.days-b.days);
+const usedT=new Set(),paid=new Map();
+cands.forEach(c=>{if(usedT.has(c.t.id)||paid.has(c.p.id))return;usedT.add(c.t.id);paid.set(c.p.id,c.due);});
+if(!paid.size)return payments;
+return payments.map(p=>{
+if(!paid.has(p.id))return p;
+if(p.recur==='One-off')return null;
+const anchor=p.anchorDate||p.dueDate;
+return{...p,anchorDate:anchor,dueDate:advanceDueDate(paid.get(p.id),p.recur,anchor),...(p.akahuAccountId?{}:{saved:0})};
+}).filter(Boolean);
+}
 function PaymentForm({value,onChange,onSubmit,onCancel,submitLabel,akahuBalances=[]}){
 return(
 <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:12,padding:14,marginBottom:12}}>
@@ -3929,21 +3956,7 @@ setAssets(prev=>prev.map(a=>{if(!a.akahuAccountId)return a;const bal=(balData.it
 setLiabilities(prev=>prev.map(l=>{if(!l.akahuAccountId)return l;const bal=(balData.items||[]).find(b=>b.id===l.akahuAccountId);if(!bal||bal.balance==null)return l;return{...l,value:Math.abs(bal.balance)};}));
 setMortgagePortions(prev=>prev.map(p=>{let next=p;if(p.akahuAccountId){const bal=(balData.items||[]).find(a=>a.id===p.akahuAccountId);if(bal&&bal.balance!=null)next={...next,liveBalance:Math.abs(bal.balance)};}if((p.offsetAccountIds||[]).length)next={...next,offsetLiveBalance:offsetBalanceOf({offsetAccountIds:p.offsetAccountIds},balData.items||[])};return next;}));
 setSyncedTransactions(synced.transactions);
-const newTxsForPmt=[];
-if(newTxsForPmt.length>0){
-setUpcomingPayments(prev=>prev.map(p=>{
-const next=effectiveNextDue(p);
-const match=newTxsForPmt.find(t=>{
-if(t.ledgerlyType!=='expense')return false;
-const daysDiff=Math.abs(new Date(t.date)-new Date(next))/(1000*60*60*24);
-const amtDiff=p.amount>0?Math.abs(Math.abs(t.amount)-p.amount)/p.amount:1;
-return daysDiff<=5&&amtDiff<=0.1;
-});
-if(!match)return p;
-if(p.recur==='One-off')return null;
-const anchor=p.anchorDate||p.dueDate;return{...p,anchorDate:anchor,dueDate:advanceDueDate(next,p.recur,anchor)};
-}).filter(Boolean));
-}
+setUpcomingPayments(prev=>markBillsPaid(prev,synced.added));
 setLastSynced(new Date().toISOString());
 setSyncError(null);
 localStorage.setItem('ft_init','true');
