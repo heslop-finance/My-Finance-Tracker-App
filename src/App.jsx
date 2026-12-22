@@ -2410,6 +2410,14 @@ return(
 );
 }
 
+// Connected bank accounts not already counted through a linked asset or liability. Net worth only.
+const NOT_BANK_TYPES=new Set(['LOAN','KIWISAVER','INVESTMENT','REWARDS','FOREIGN']);
+function unlinkedBankAccounts(balances,accountMap,assets,liabilities){
+if(!AKAHU_ENABLED)return[];
+const linked=new Set([...assets,...liabilities].map(x=>x.akahuAccountId).filter(Boolean));
+return(balances||[]).filter(b=>b.balance!=null&&!linked.has(b.id)&&!NOT_BANK_TYPES.has((b.type||'').toUpperCase())&&!['balance_only','loan'].includes((accountMap[b.id]||{}).treat));
+}
+const sumBalances=list=>Math.round(list.reduce((s,b)=>s+(Number(b.balance)||0),0)*100)/100;
 // ── NET WORTH ─────────────────────────────────────────────────
 function NetWorthWidget({assets,setAssets,liabilities,setLiabilities,snapshots,setSnapshots,akahuBalances=[],syncedTransactions=[],entries=[],freedomMapCfg,setFreedomMapCfg,retirementCfg,setRetirementCfg,kiwisaverCfg={...DEFAULT_KS_CFG},setKiwisaverCfg=()=>{},mortgagePortions=[],mortgageLoanCfg=DEFAULT_LOAN_CFG,upcomingPayments=[],akahuAccountMap={},displayPeriod,actualsMode,actualsOffset=0,inflationHistory,setInflationHistory,investmentMilestones,setInvestmentMilestones}){
 const[editMode,setEditMode]=useState(false);
@@ -2435,7 +2443,10 @@ const setNominalReturn=v=>setRetirementCfg(c=>({...c,nominalReturn:v}));
 const setInflationRate=v=>setRetirementCfg(c=>({...c,inflationRate:v}));
 const setUseCustomTarget=v=>setRetirementCfg(c=>({...c,useCustomTarget:typeof v==='function'?v(c.useCustomTarget??false):v}));
 const setCustomTarget=v=>setRetirementCfg(c=>({...c,customTarget:v}));
-const totalAssets=assets.reduce((s,a)=>s+Number(a.value),0);
+const bankAccounts=useMemo(()=>unlinkedBankAccounts(akahuBalances,akahuAccountMap,assets,liabilities),[akahuBalances,akahuAccountMap,assets,liabilities]);
+const bankTotal=sumBalances(bankAccounts);
+const[showBankAccounts,setShowBankAccounts]=useState(false);
+const totalAssets=assets.reduce((s,a)=>s+Number(a.value),0)+bankTotal;
 const totalLiabs=liabilities.reduce((s,l)=>s+(Number(l.value)||0),0);
 const sortedAssets=useMemo(()=>[...assets].sort((a,b)=>(Number(b.value)||0)-(Number(a.value)||0)),[assets]);
 const sortedLiabilities=useMemo(()=>[...liabilities].sort((a,b)=>(Number(b.value)||0)-(Number(a.value)||0)),[liabilities]);
@@ -2487,8 +2498,9 @@ buckets[key]+=equity;
 buckets.debt+=Math.abs(equity);
 }
 });
+if(bankTotal>=0)buckets.cash+=bankTotal;else buckets.debt+=-bankTotal;
 return buckets;
-},[assets,liabilities]);
+},[assets,liabilities,bankTotal]);
 const splitTotal=Object.values(splitBuckets).reduce((s,v)=>s+v,0);
 const sortedMilestones=useMemo(()=>[...investmentMilestones].sort((a,b)=>(Number(a.amount)||0)-(Number(b.amount)||0)),[investmentMilestones]);
 const milestoneStages=sortedMilestones.map(m=>{
@@ -2654,6 +2666,7 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 </div>
 ))}
 <button onClick={()=>setAssets(as=>[...as,{id:Date.now(),label:"New Asset",value:0}])} style={{marginTop:10,background:"none",border:`1px solid ${C.border}`,borderRadius:6,padding:"5px 10px",color:C.t3,fontSize:11,cursor:"pointer",width:"100%"}}>+ Add Asset</button>
+{bankAccounts.length>0&&<div style={{fontSize:10,color:C.t4,marginTop:8}}>Total includes {fmt(bankTotal)} in {bankAccounts.length} unlinked bank accounts, updated by sync.</div>}
 </div>
 <div style={{background:"rgba(251,113,133,.06)",border:`1px solid rgba(251,113,133,.15)`,borderRadius:12,padding:"12px 14px"}}>
 <div style={{fontSize:12,color:C.t3,textTransform:"uppercase",letterSpacing:".06em",marginBottom:6}}>Liabilities <Mono color={C.red} size={14}>{fmt(totalLiabs)}</Mono></div>
@@ -2692,6 +2705,13 @@ Uncategorised <Mono color={C.t4} size={10}>{fmtS(splitBuckets.uncategorised)}</M
 <span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:C.green}}>{fmtS(a.value)}</span>
 </div>
 ))}
+{bankAccounts.length>0&&<div data-testid="bank-accounts">
+<div onClick={()=>setShowBankAccounts(v=>!v)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:6,cursor:"pointer"}}>
+<span style={{fontSize:11,color:C.t3}}>Bank accounts ({bankAccounts.length}) {showBankAccounts?'▴':'▾'}</span>
+<span style={{fontFamily:F.sans,fontWeight:700,letterSpacing:"-0.02em",fontSize:11,color:bankTotal<0?C.red:C.green}}>{bankTotal<0?'−':''}{fmtS(Math.abs(bankTotal))}</span>
+</div>
+{showBankAccounts&&bankAccounts.map(b=>(<div key={b.id} style={{display:"flex",justifyContent:"space-between",marginTop:4,paddingLeft:8,fontSize:10,color:C.t4}}><span>{b.name}</span><span>{b.balance<0?'−':''}{fmt(b.balance)}</span></div>))}
+</div>}
 </div>
 </div>
 <div style={{background:"rgba(251,113,133,.06)",border:`1px solid rgba(251,113,133,.15)`,borderRadius:12,padding:"12px 14px"}}>
@@ -2717,7 +2737,7 @@ return(
 <div><div style={{fontSize:13,fontWeight:700,marginBottom:2}}>Net Worth History</div><div style={{fontSize:11,color:C.t4}}>Auto-saved monthly</div></div>
 <div style={{display:"flex",alignItems:"center",gap:8}}>
 {snapshots.length>0&&<span style={{fontSize:11,color:C.t3}}>{snapshots.length} snapshot{snapshots.length!==1?"s":""}</span>}
-{snapshots.length>0&&<button onClick={()=>{const snap={id:Date.now(),date:todayStr,netWorth,totalAssets,totalLiabs,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalLiabs,freedomDateYear:plan.ready?plan.freedomYear:undefined,auto:false};setSnapshots(prev=>[...prev.filter(s=>s.date!==todayStr),snap].sort((a,b)=>a.date.localeCompare(b.date)));}} style={{background:"none",border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 8px",color:C.t4,fontSize:10,cursor:"pointer"}}>↻ Update</button>}
+{snapshots.length>0&&<button onClick={()=>{const snap={id:Date.now(),date:todayStr,netWorth,totalAssets,bankAccounts:bankTotal,totalLiabs,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalLiabs,freedomDateYear:plan.ready?plan.freedomYear:undefined,auto:false};setSnapshots(prev=>[...prev.filter(s=>s.date!==todayStr),snap].sort((a,b)=>a.date.localeCompare(b.date)));}} style={{background:"none",border:`1px solid ${C.t5}`,borderRadius:6,padding:"3px 8px",color:C.t4,fontSize:10,cursor:"pointer"}}>↻ Update</button>}
 </div>
 </Row>
 {snapshots.length===0&&<div style={{textAlign:"center",padding:"32px 0",color:C.t5}}><div style={{fontSize:28,marginBottom:8}}>📈</div><div style={{fontSize:13,color:C.t4,marginBottom:4}}>First snapshot coming soon</div><div style={{fontSize:11,color:C.t5}}>Recorded automatically each month</div></div>}
@@ -3686,8 +3706,12 @@ const overs=Object.entries(curCats).map(([c,v])=>{const a=priorCats.length?prior
 const sorted=[...snapshots].sort((a,b)=>a.date.localeCompare(b.date));
 const mk=monthKeyOf(new Date(y,m,1)),nk=monthKeyOf(new Date(y,m+1,1));
 const inMonth=sorted.filter(sn=>sn.date.slice(0,7)===mk);
-const startSnap=inMonth[0]||null;
-const endSnap=sorted.find(sn=>sn.date.slice(0,7)===nk)||(inMonth.length>1?inMonth[inMonth.length-1]:null);
+const snapA=inMonth[0]||null;
+const snapB=sorted.find(sn=>sn.date.slice(0,7)===nk)||(inMonth.length>1?inMonth[inMonth.length-1]:null);
+// snapshots from before bank accounts were included don't have them, so leave them out of both
+const noBank=sn=>sn&&sn.bankAccounts!=null?{...sn,netWorth:sn.netWorth-sn.bankAccounts,totalAssets:sn.totalAssets-sn.bankAccounts}:sn;
+const uneven=!!(snapA&&snapB)&&(snapA.bankAccounts==null)!==(snapB.bankAccounts==null);
+const startSnap=uneven?noBank(snapA):snapA,endSnap=uneven?noBank(snapB):snapB;
 const split=startSnap&&endSnap&&['accessibleTotal','kiwisaverTotal','totalDebt'].every(f=>startSnap[f]!=null&&endSnap[f]!=null);
 const other=sn=>(sn.totalAssets||0)-(sn.accessibleTotal||0)-(sn.kiwisaverTotal||0);
 const nwRows=startSnap&&endSnap?[{l:'Net worth',v:endSnap.netWorth-startSnap.netWorth,bold:true},...(split?[{l:'Accessible',v:endSnap.accessibleTotal-startSnap.accessibleTotal},{l:'KiwiSaver',v:endSnap.kiwisaverTotal-startSnap.kiwisaverTotal},{l:'Other assets',v:other(endSnap)-other(startSnap)},{l:'Debt',v:-(endSnap.totalDebt-startSnap.totalDebt),note:endSnap.totalDebt<=startSnap.totalDebt?'paid down':'increased'}]:[])]:null;
@@ -4244,9 +4268,10 @@ const displayedTransactions=useMemo(()=>[...syncedTransactions].filter(t=>{if(t.
 useEffect(()=>{
 const thisMonth=todayStr.slice(0,7);
 if(networthSnapshots.some(s=>s.date.slice(0,7)===thisMonth))return;
-const totalA=assets.reduce((s,a)=>s+Number(a.value),0);
+const bankTotal=sumBalances(unlinkedBankAccounts(akahuBalances,akahuAccountMap,assets,liabilities));
+const totalA=assets.reduce((s,a)=>s+Number(a.value),0)+bankTotal;
 const totalL=liabilities.reduce((s,l)=>s+(Number(l.value)||0),0);
-setNetworthSnapshots(prev=>[...prev,{id:Date.now(),date:todayStr,netWorth:totalA-totalL,totalAssets:totalA,totalLiabs:totalL,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalL,freedomDateYear:freedomPlan.ready?freedomPlan.freedomYear:undefined,auto:true}].sort((a,b)=>a.date.localeCompare(b.date)));
+setNetworthSnapshots(prev=>[...prev,{id:Date.now(),date:todayStr,netWorth:totalA-totalL,totalAssets:totalA,bankAccounts:bankTotal,totalLiabs:totalL,accessibleTotal:accessibleTotalOf(assets),kiwisaverTotal:kiwisaverTotalOf(assets),totalDebt:totalL,freedomDateYear:freedomPlan.ready?freedomPlan.freedomYear:undefined,auto:true}].sort((a,b)=>a.date.localeCompare(b.date)));
 },[assets,liabilities,networthSnapshots]);
 
 const pDays=PERIODS.find(p=>p.key===displayPeriod).days;
