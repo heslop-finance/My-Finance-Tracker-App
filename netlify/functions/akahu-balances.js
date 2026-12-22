@@ -1,4 +1,8 @@
-exports.handler = async () => {
+const { reply, isAuthorised, unauthorised } = require('../lib/guard.cjs');
+
+exports.handler = async (event) => {
+  if (!isAuthorised(event)) return unauthorised();
+
   const appToken = process.env.AKAHU_APP_TOKEN;
   const userToken = process.env.AKAHU_USER_TOKEN;
 
@@ -18,14 +22,8 @@ exports.handler = async () => {
       }
     });
     const data = await response.json();
-    return {
-      statusCode: 200,
-      body: JSON.stringify({ items: (data.items || []).map(strip) })
-    };
+    return reply(200, { items: (data.items || []).map(strip) });
   } catch (err) {
-    return {
-      statusCode: 500,
-      body: JSON.stringify({ error: err.message })
-    };
+    return reply(500, { error: err.message });
   }
 };

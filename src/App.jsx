@@ -3233,6 +3233,9 @@ const SEED=[
 
 // ── LOCAL STORAGE ─────────────────────────────────────────────
 const loadLS=(key,fallback)=>{try{const s=localStorage.getItem(key);return s?JSON.parse(s):fallback;}catch{return fallback;}};
+// Access key for the bank functions. Deliberately not ft_-prefixed: backups export every ft_ key and
+// importing one clears them, so this name keeps the key out of backups and safe during an import.
+const API_KEY_LS='ledgerly_api_key';
 const AKAHU_ENABLED=localStorage.getItem('ft_akahu_enabled')==='true';
 
 // ── AKAHU SYNC PROCESSING ─────────────────────────────────────
@@ -3619,6 +3622,25 @@ return(
 );
 }
 
+// ── BANK SYNC KEY ──────────────────────────────────────────────
+function SyncKeyForm({wrong,onSave,onCancel}){
+const[val,setVal]=useState('');
+const save=()=>{const k=val.trim();if(k)onSave(k);};
+return(
+<div style={{position:'fixed',inset:0,background:'rgba(0,0,0,.6)',zIndex:400,display:'flex',alignItems:'center',justifyContent:'center',padding:16}}>
+<form onSubmit={e=>{e.preventDefault();save();}} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:16,padding:20,width:'100%',maxWidth:360,fontFamily:F.sans}}>
+<div style={{fontSize:14,fontWeight:700,color:C.t1,marginBottom:4}}>Bank sync key</div>
+<div style={{fontSize:12,color:wrong?C.red:C.t3,marginBottom:12,lineHeight:1.5}}>{wrong?'That key was wrong. Check it and try again.':'Enter your key to sync. It stays on this device and is never included in backups.'}</div>
+<input className="fi" type="password" autoFocus autoComplete="off" aria-label="Bank sync key" value={val} onChange={e=>setVal(e.target.value)} style={{marginBottom:12}}/>
+<div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+<button type="button" className="rb" onClick={onCancel} style={{padding:'9px 14px',fontSize:12}}>Cancel</button>
+<button type="submit" className="rb on" disabled={!val.trim()} style={{padding:'9px 14px',fontSize:12}}>Save and sync</button>
+</div>
+</form>
+</div>
+);
+}
+
 // ── APP ────────────────────────────────────────────────────────
 export default function App(){
 const[entries,setEntries]=useState(()=>loadLS('ft_entries',SEED));
@@ -3639,6 +3661,7 @@ const[accountSettings,setAccountSettings]=useState(()=>loadLS('ft_accountSetting
 const[showAccountMap,setShowAccountMap]=useState(false);
 const[syncing,setSyncing]=useState(false);
 const[syncError,setSyncError]=useState(null);
+const[keyPrompt,setKeyPrompt]=useState(null); // null | 'missing' | 'wrong'
 const[categoryRules,setCategoryRules]=useState(()=>loadLS('ft_categoryRules',[]));
 const[txSearch,setTxSearch]=useState('');
 const[txCatFilter,setTxCatFilter]=useState('');
@@ -3824,6 +3847,9 @@ setAssets(prev=>prev.map(a=>a.isKiwiSaver===undefined&&/kiwi\s*saver/i.test(a.la
 
 async function handleSync(){
 if(!AKAHU_ENABLED)return;
+const apiKey=localStorage.getItem(API_KEY_LS);
+if(!apiKey){setKeyPrompt('missing');return;}
+if(!/^[\x20-\x7e]+$/.test(apiKey)){setKeyPrompt('wrong');return;} // can't be sent as a header
 setSyncing(true);
 const syncStart=Date.now();
 try{
@@ -3832,9 +3858,10 @@ const startDate=mostRecent?new Date(mostRecent):null;
 if(startDate)startDate.setDate(startDate.getDate()-1);
 const startParam=startDate?`?start=${dateKey(startDate)}`:'';
 const[txRes,balRes]=await Promise.all([
-fetch(`/.netlify/functions/akahu-transactions${startParam}`),
-fetch('/.netlify/functions/akahu-balances'),
+fetch(`/.netlify/functions/akahu-transactions${startParam}`,{headers:{'x-ledgerly-key':apiKey}}),
+fetch('/.netlify/functions/akahu-balances',{headers:{'x-ledgerly-key':apiKey}}),
 ]);
+if(txRes.status===401||balRes.status===401){setKeyPrompt('wrong');return;}
 if(txRes.status===429){
 const nextAvailable=lastSynced?new Date(new Date(lastSynced).getTime()+60*60*1000):null;
 const timeStr=nextAvailable?nextAvailable.toLocaleTimeString('en-NZ',{hour:'2-digit',minute:'2-digit'}):'soon';
@@ -4039,6 +4066,7 @@ e.target.value='';
 return(
 <div style={{minHeight:"100vh",background:C.bg,fontFamily:F.sans,color:C.t1,paddingBottom:80}}>
 <style>{CSS}</style>
+{keyPrompt&&<SyncKeyForm key={keyPrompt} wrong={keyPrompt==='wrong'} onSave={k=>{localStorage.setItem(API_KEY_LS,k);setKeyPrompt(null);handleSync();}} onCancel={()=>{setKeyPrompt(null);setSyncError('Not synced: the bank sync key is needed.');}}/>}
 <div style={{background:"linear-gradient(180deg,#0f172a 0%,#0a0f1e 100%)",borderBottom:`1px solid ${C.border}`,padding:"14px 24px 12px",paddingTop:'env(safe-area-inset-top)',position:"sticky",top:0,zIndex:50}}>
 <div style={{maxWidth:720,margin:"0 auto"}}>
 <div style={{fontFamily:"'DM Serif Display',serif",fontSize:26,letterSpacing:"-0.5px",marginBottom:12}} onClick={()=>{setHeaderTapCount(prev=>{const next=prev+1;clearTimeout(headerTapTimer.current);if(next>=5){const enabled=localStorage.getItem('ft_akahu_enabled')==='true';if(enabled){localStorage.removeItem('ft_akahu_enabled');alert('Akahu sync disabled. Reloading...');}else{localStorage.setItem('ft_akahu_enabled','true');alert('Akahu sync enabled. Reloading...');}window.location.reload();return 0;}headerTapTimer.current=setTimeout(()=>setHeaderTapCount(0),1500);return next;});}}>Ledgerly</div>

@@ -1,4 +1,8 @@
+const { reply, isAuthorised, unauthorised } = require('../lib/guard.cjs');
+
 exports.handler = async (event) => {
+  if (!isAuthorised(event)) return unauthorised();
+
   const appToken = process.env.AKAHU_APP_TOKEN;
   const userToken = process.env.AKAHU_USER_TOKEN;
   const start = event.queryStringParameters?.start || null;
@@ -24,10 +28,7 @@ exports.handler = async (event) => {
       const data = await fetchPage(cursor);
       if (!data.success) {
         if (data.status === 429) {
-          return {
-            statusCode: 429,
-            body: JSON.stringify({ error: 'rate_limited', message: data.message || 'Rate limited' })
-          };
+          return reply(429, { error: 'rate_limited', message: data.message || 'Rate limited' });
         }
         throw new Error(data.message || 'Akahu error');
       }
@@ -47,8 +48,8 @@ exports.handler = async (event) => {
       type: t.type || null
     }));
 
-    return { statusCode: 200, body: JSON.stringify({ items: stripped }) };
+    return reply(200, { items: stripped });
   } catch (err) {
-    return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
+    return reply(500, { error: err.message });
   }
 };
