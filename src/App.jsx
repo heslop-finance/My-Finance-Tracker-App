@@ -771,27 +771,41 @@ const StatCard=({label,value,color,sub,subColor=C.t4,note,bg=C.card,border=C.bor
 );
 
 // ── MONEY KEPT ────────────────────────────────────────────────
-// Actuals Mode: income − spending, before savings and investments. The selected period is the real
-// figure; "usual" is the last six full pay cycles without rows marked "Doesn't repeat".
-function MoneyKeptCard({entries,recent,displayPeriod,title,kept,onPick}){
+// Actuals Mode, "Your gap": what's left after spending, savings and investments, the same as Net Balance
+// (null when the period has no transactions). "Kept", usual and budget are before savings and investments;
+// "usual" is the last six full pay cycles without rows marked "Doesn't repeat".
+function MoneyKeptCard({entries,recent,displayPeriod,title,gap,likely,saved,invested,kept,onPick}){
 const money=v=>`${v<0?'−':'+'}${fmt(v)}`,tone=v=>v<0?C.red:C.green,cents=v=>Math.round(v*100)/100;
 const usual=days=>recent?cents((recent.income-recent.trueExp)*days/14):null;
 const budget=days=>cents(entries.filter(e=>e.recur!=="One-off"&&!(e.type!=="income"&&SAVINGS_CATS.has(e.category))).reduce((s,e)=>s+(e.type==="income"?1:-1)*periodAmt(e,days),0));
+const fig=(v,size)=><span style={{whiteSpace:"nowrap"}}><Mono color={tone(cents(v))} size={size}>{money(cents(v))}</Mono></span>;
 const main=PERIODS.find(p=>p.key===displayPeriod)||PERIODS[1];
-const real=kept==null?null:cents(kept),u=usual(main.days),b=budget(main.days);
+const u=usual(main.days),b=budget(main.days);
 return(
-<div className="card" data-testid="money-kept">
-<div style={{fontSize:13,fontWeight:600,color:C.t2,marginBottom:14}}>Money kept <span style={{fontSize:11,color:C.t4}}>· tap to switch</span></div>
+<div className="card" data-testid="your-gap">
+<div style={{fontSize:13,fontWeight:600,color:C.t2,marginBottom:14}}>Your gap <span style={{fontSize:11,color:C.t4}}>· tap to switch</span></div>
 <div className="cc active" style={{cursor:"default",padding:"16px 12px",marginBottom:8}}>
 <div style={{fontSize:11,color:C.green,fontWeight:700,marginBottom:6}}>{title}</div>
-{real==null?<div style={{fontSize:13,color:C.t3}}>No transactions in this period</div>:<Mono color={tone(real)} size={24}>{money(real)}</Mono>}
-<div style={{fontSize:11,color:C.t3,marginTop:6}}>{u==null?'usual: not enough data yet':<>usual <span style={{color:tone(u),whiteSpace:"nowrap"}}>{money(u)}</span></>} · budget <span style={{color:tone(b),whiteSpace:"nowrap"}}>{money(b)}</span></div>
+{gap==null?<div style={{fontSize:13,color:C.t3}}>No transactions in this period</div>:<>
+{fig(gap,24)}
+<div style={{fontSize:11,color:C.t3,marginTop:4}}>left over after saving and investing</div>
+{likely!=null&&<div style={{fontSize:12,color:C.t2,marginTop:6}}>likely finish {fig(likely,12)}</div>}
+<div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:12}}>
+{[{l:"Saved",v:saved,c:C.cyan},{l:"Invested",v:invested,c:C.purple}].map(x=>(
+<div key={x.l} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:10,padding:"8px 4px"}}>
+<div style={{fontSize:10,color:C.t3,marginBottom:3}}>{x.l}</div>
+<Mono color={x.c} size={13}>{fmt(x.v)}</Mono>
+</div>))}
+</div>
+<div style={{borderTop:"1px solid #334155",marginTop:12,paddingTop:10,fontSize:12,color:C.t2}}>Kept in total {fig(kept,12)}</div>
+</>}
+<div style={{fontSize:11,color:C.t3,marginTop:gap==null?6:4}}>{gap==null?'Usually kept':'usual'}{u==null?': not enough data yet':<> <span style={{color:tone(u),whiteSpace:"nowrap"}}>{money(u)}</span></>} · budget <span style={{color:tone(b),whiteSpace:"nowrap"}}>{money(b)}</span></div>
 </div>
 <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
 {PERIODS.filter(p=>p.key!==main.key).map(p=>{const v=usual(p.days);return(
 <div key={p.key} className="cc" onClick={()=>onPick(p.key)} style={{padding:"10px 4px"}}>
 <div style={{fontSize:9,color:C.t3,fontWeight:700,marginBottom:4,textTransform:"uppercase",letterSpacing:".05em"}}>{p.label}</div>
-{v==null?<div style={{fontSize:10,color:C.t4}}>not enough data yet</div>:<><Mono color={tone(v)} size={12}>{money(v)}</Mono><div style={{fontSize:10,color:C.t4,marginTop:2}}>avg</div></>}
+{v==null?<div style={{fontSize:10,color:C.t4}}>not enough data yet</div>:<><Mono color={tone(v)} size={12}>{money(v)}</Mono><div style={{fontSize:10,color:C.t4,marginTop:2}}>avg kept</div></>}
 </div>);})}
 </div>
 </div>
@@ -4610,7 +4624,7 @@ labelColor={c.scenario?C.purple:C.t3}/>
 </div>
 {freedomPlan.ready&&<div onClick={()=>setView("networth")} style={{fontSize:11,color:C.t3,marginTop:-12,marginBottom:20,cursor:"pointer"}}>Freedom date: <span style={{color:freedomPlan.result.reached?C.green:C.t3,fontWeight:600}}>{freedomDateLabel(freedomPlan)}</span> <span style={{color:C.t5}}>›</span></div>}
 
-{actualsMode&&syncedTransactions.length>0?<MoneyKeptCard entries={entries} recent={recentApp} displayPeriod={displayPeriod} title={`${actualsOffset===0?'This':'Last full'} ${PWORD[displayPeriod]}${actualsOffset===0?' so far':''}`} kept={hasActualData?actualIncome-actualTrueExp:null} onPick={k=>{captureChartsAnchor();setDisplayPeriod(k);}}/>:<div className="card">
+{actualsMode&&syncedTransactions.length>0?<MoneyKeptCard entries={entries} recent={recentApp} displayPeriod={displayPeriod} title={`${actualsOffset===0?'This':'Last full'} ${PWORD[displayPeriod]}${actualsOffset===0?' so far':''}`} gap={hasActualData?actualIncome-actualExpenses:null} likely={pace?pace.projectedLeftOver:null} saved={actualSavingsAmt} invested={actualFreedomAmt} kept={actualIncome-actualTrueExp} onPick={k=>{captureChartsAnchor();setDisplayPeriod(k);}}/>:<div className="card">
 <div style={{fontSize:13,fontWeight:600,color:C.t2,marginBottom:14}}>Net balance across all periods <span style={{fontSize:11,color:C.t4}}>· tap to switch</span></div>
 <div className="hscroll">
 {PERIODS.map(p=>{let inc=0,exp=0;entries.filter(e=>e.recur!=="One-off").forEach(e=>{const a=periodAmt(e,p.days);if(e.type==="income")inc+=a;else exp+=a;});let bal=inc-exp;if(actualsMode&&hasActualData&&p.key===displayPeriod){bal=actualIncome-actualExpenses;}return(
