@@ -4555,7 +4555,7 @@ return(
 <div style={{minHeight:"100vh",background:C.bg,fontFamily:F.sans,color:C.t1,paddingBottom:80}}>
 <style>{CSS}</style>
 {keyPrompt&&<SyncKeyForm key={keyPrompt} wrong={keyPrompt==='wrong'} onSave={k=>{saveLS(API_KEY_LS,k);setKeyPrompt(null);handleSync();}} onCancel={()=>{setKeyPrompt(null);setSyncError('Not synced: the bank sync key is needed.');}}/>}
-<div style={{background:"linear-gradient(180deg,#0f172a 0%,#0a0f1e 100%)",borderBottom:`1px solid ${C.border}`,padding:"14px 24px 12px",paddingTop:'calc(env(safe-area-inset-top) + 8px)',position:"sticky",top:0,zIndex:50}}>
+<div style={{background:"linear-gradient(180deg,#0f172a 0%,#0a0f1e 100%)",borderBottom:`1px solid ${C.border}`,padding:"14px 24px 12px",paddingTop:'calc(env(safe-area-inset-top) + 16px)',position:"sticky",top:0,zIndex:50}}>
 <div style={{maxWidth:720,margin:"0 auto"}}>
 <div style={{fontFamily:"'DM Serif Display',serif",fontSize:26,letterSpacing:"-0.5px",marginBottom:12}} onClick={()=>{setHeaderTapCount(prev=>{const next=prev+1;clearTimeout(headerTapTimer.current);if(next>=5){const enabled=localStorage.getItem('ft_akahu_enabled')==='true';if(enabled){if(!confirmAkahuOff())return 0;localStorage.removeItem('ft_akahu_enabled');alert('Akahu sync disabled. Reloading...');}else{saveLS('ft_akahu_enabled','true');alert('Akahu sync enabled. Reloading...');}window.location.reload();return 0;}headerTapTimer.current=setTimeout(()=>setHeaderTapCount(0),1500);return next;});}}>Ledgerly</div>
 <div style={{display:"flex",gap:4,alignItems:"center"}}>
